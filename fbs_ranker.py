@@ -183,6 +183,31 @@ class FBSRoundRobinRanker:
     # fitting noise.
     GROUP_TIE_MIN_DIFF = 10
 
+    # How the round-robin groups two teams share are turned into one verdict.
+    #
+    # "largest" (the default, and the method used for the 2025 rankings): only
+    # the largest shared group size speaks; a smaller group is consulted only
+    # when every larger one is silent or split.  A 4-team group therefore
+    # overrides any number of 3-team groups pointing the other way.
+    #
+    # "weighted" (experimental): every shared group votes for the team it
+    # ranks higher, and each vote counts (size - 1) ** GROUP_WEIGHT_POWER.
+    # Larger groups still count for more, but can be outvoted -- two 3-team
+    # groups (2 + 2) outweigh one 4-team group (3) at power 1.  An exact tie
+    # in weight is silent, and the pair falls through to common opponents.
+    #
+    # This changes only how ONE pair's groups are combined.  The verdict's
+    # strength is still the largest group that voted for the winner, so
+    # ranked pairs keeps locking larger-group verdicts first.
+    GROUP_WEIGHTING = "largest"
+
+    # For GROUP_WEIGHTING="weighted": how sharply weight grows with group
+    # size.  size - 1 is the number of games each member played inside the
+    # group.  0 counts every group equally; as the power grows the result
+    # approaches "largest", which it reproduces exactly once a single larger
+    # group always outweighs every smaller one combined.
+    GROUP_WEIGHT_POWER = 1.0
+
     #: What to do when a pair of teams meets more than once.
     #: "combine" (default) counts every meeting, so a split season series is a
     #: 1-1 record with points from both games; "error" refuses the dataset;
@@ -716,6 +741,40 @@ class FBSRoundRobinRanker:
         m = self._metrics()
         return a * m["wp"][team] + b * m["owp"][team] + c * m["oowp"][team]
 
+    def _weighted_group_verdict(self, team_a: str, team_b: str, shared):
+        """Combine every shared group's verdict, weighted by group size.
+
+        Used when GROUP_WEIGHTING is "weighted".  Each group that can separate
+        the two teams votes for the one it ranks higher, with weight
+        (size - 1) ** GROUP_WEIGHT_POWER.  Returns ``(cmp, strength)`` as
+        _pairwise_compare does, or None if no group could separate them or
+        the votes balance exactly.
+
+        The strength is ``(size, win_pct_gap, point_diff_gap)`` of the largest
+        group that voted for the winner, so ranked pairs still orders verdicts
+        by the size of the group behind them.
+        """
+        power = float(self.GROUP_WEIGHT_POWER)
+        net = 0.0                 # positive favours team_a
+        votes = []
+        for clique in shared:
+            verdict = self._verdict_in_group(team_a, team_b, clique)
+            if verdict is None:
+                continue
+            weight = (len(clique) - 1) ** power
+            net += -verdict[0] * weight
+            votes.append((len(clique), verdict))
+
+        if abs(net) <= 1e-9:
+            return None
+        cmp = -1 if net > 0 else 1
+        support = [(size, v) for size, v in votes if v[0] == cmp]
+        size = max(s for s, _ in support)
+        at_size = [v for s, v in support if s == size]
+        return cmp, (size,
+                     max(v[1] for v in at_size),
+                     max(v[2] for v in at_size))
+
     def _pairwise_compare(self, team_a: str, team_b: str,
                           all_cliques: list) -> tuple:
         """Compare two teams and report how authoritative the comparison is.
@@ -752,6 +811,16 @@ class FBSRoundRobinRanker:
             [c for c in all_cliques if team_a in c and team_b in c],
             key=lambda c: -len(c),
         )
+
+        if self.GROUP_WEIGHTING not in ("largest", "weighted"):
+            raise ValueError(
+                f"GROUP_WEIGHTING must be 'largest' or 'weighted', "
+                f"got {self.GROUP_WEIGHTING!r}")
+        if self.GROUP_WEIGHTING == "weighted":
+            weighted = self._weighted_group_verdict(team_a, team_b, shared)
+            if weighted is not None:
+                return weighted
+            shared = []           # groups were silent or tied: fall through
 
         for size, group_of_cliques in groupby(shared, key=len):
             verdicts = [v for v in

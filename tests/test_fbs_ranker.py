@@ -1996,3 +1996,75 @@ class TestTierHierarchyHolds(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestGroupWeighting(unittest.TestCase):
+    """GROUP_WEIGHTING="weighted" lets every shared group vote, by size."""
+
+    @staticmethod
+    def build(mode="largest", power=1.0):
+        # A and B share one 4-team group, where B finishes ahead (2-1 vs 1-2),
+        # and two 3-team groups, where A finishes ahead (2-0 vs 1-1).  E and F
+        # play no one else in the 4-team group, so all three are maximal.
+        r = make_ranker(
+            ("A", "B", 21, 14),
+            ("B", "C", 21, 14), ("B", "D", 21, 14),
+            ("C", "A", 21, 14), ("D", "A", 21, 14), ("C", "D", 21, 14),
+            ("A", "E", 21, 14), ("B", "E", 21, 14),
+            ("A", "F", 21, 14), ("B", "F", 21, 14),
+        )
+        r.GROUP_WEIGHTING = mode
+        r.GROUP_WEIGHT_POWER = power
+        return r
+
+    def compare(self, r):
+        return r._pairwise_compare("A", "B", self.cliques(r))
+
+    @staticmethod
+    def cliques(r):
+        import networkx as nx
+        g = nx.Graph()
+        g.add_edges_from(r._game_map)
+        return list(nx.find_cliques(g))
+
+    def test_default_is_largest(self):
+        self.assertEqual(FBSRoundRobinRanker.GROUP_WEIGHTING, "largest")
+
+    def test_largest_group_decides_by_default(self):
+        cmp, strength = self.compare(self.build())
+        self.assertEqual((cmp, strength[0]), (1, 4))      # B over A
+
+    def test_two_smaller_groups_outvote_one_larger(self):
+        # (3-1) = 2 per 3-team group, 4 in total, beats (4-1) = 3.
+        cmp, strength = self.compare(self.build("weighted", 1.0))
+        self.assertEqual((cmp, strength[0]), (-1, 3))     # A over B, at size 3
+
+    def test_high_power_restores_largest(self):
+        # 3**3 = 27 outweighs 2 * 2**3 = 16.
+        cmp, strength = self.compare(self.build("weighted", 3.0))
+        self.assertEqual((cmp, strength[0]), (1, 4))
+
+    def test_balanced_votes_are_silent(self):
+        # Two equal-sized groups pointing opposite ways carry equal weight,
+        # so the groups say nothing and the pair falls to the next tier.
+        r = make_ranker(
+            ("A", "B", 21, 14), ("B", "C", 21, 14), ("C", "A", 28, 14),
+            ("B", "D", 21, 14), ("A", "D", 21, 14),
+        )
+        # {A,B,C}: 1-1 vs 1-1, C's margin leaves A -7 and B 0 -> B over A.
+        # {A,B,D}: A 2-0 vs B 1-1 -> A over B.  Equal weight: silent.
+        r.GROUP_WEIGHTING = "weighted"
+        r.GROUP_TIEBREAK = "point_diff"
+        verdict = r._weighted_group_verdict(
+            "A", "B", [c for c in self.cliques(r) if "A" in c and "B" in c])
+        self.assertIsNone(verdict)
+
+    def test_unknown_mode_is_rejected(self):
+        r = self.build("weigthed")
+        with self.assertRaises(ValueError):
+            self.compare(r)
+
+    def test_rank_runs_in_weighted_mode(self):
+        r = self.build("weighted", 1.0)
+        ranks = {row["team"]: row["rank"] for row in r.rank()}
+        self.assertLess(ranks["A"], ranks["B"])

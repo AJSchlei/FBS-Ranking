@@ -131,6 +131,61 @@ would make the result depend on something that has nothing to do with football.
 
 ---
 
+## Weighting groups instead of letting the largest decide (experimental)
+
+By default (`GROUP_WEIGHTING = "largest"`, the method used for the 2025
+rankings) the largest group a pair shares settles that pair outright.  A
+4-team group overrides any number of 3-team groups that point the other way.
+
+`GROUP_WEIGHTING = "weighted"` lets every shared group vote instead.  Each
+group votes for the team it ranks higher, with weight
+`(size − 1) ** GROUP_WEIGHT_POWER`; `size − 1` is the number of games each
+member played inside the group.  At the default power of 1, two 3-team groups
+(2 + 2) outvote one 4-team group (3); at power 3 they do not (16 against 27).
+Votes that balance exactly are silent, and the pair falls to common
+opponents, as before.
+
+Only how **one pair's** groups are combined changes.  The tiers are untouched,
+and the verdict's strength is still the size of the largest group that voted
+for the winner, so ranked pairs still locks larger-group verdicts first.
+
+### What it changes on real data
+
+Measured on the regular-season files for 2022–2025 (the bowl column ranks on
+the regular season and scores the postseason):
+
+| setting | record contradictions | bowls called |
+|---|---|---|
+| `largest` (default) | 409 / 2968 (13.8%) | 91 / 176 (51.7%) |
+| `weighted`, power 0 (every group equal) | 388 / 2968 (13.1%) | 94 / 176 (53.4%) |
+| `weighted`, power 0.5 | 407 / 2968 (13.7%) | 92 / 176 (52.3%) |
+| `weighted`, power 1 | 409 / 2968 (13.8%) | 92 / 176 (52.3%) |
+| `weighted`, power 2 | 408 / 2968 (13.7%) | 90 / 176 (51.1%) |
+| `weighted`, power 3 | 409 / 2968 (13.8%) | 90 / 176 (51.1%) |
+
+None of these differences is outside the noise; the bowl interval alone is
+about ±7.4 points.
+
+**The case this mode was built for is rare.**  A pair whose larger group is
+outvoted by smaller ones occurs 0–3 times a season at power 1.  Most of what
+the mode changes comes from two side effects of voting:
+
+1. **Majorities among equal-sized groups.**  Under `largest`, two 4-team
+   groups against one is a disagreement, so that size is skipped.  Under
+   `weighted` the two outvote the one.  This flips 6–10 pairs a season, and
+   it happens at any power.
+2. **Stronger verdicts.**  When a pair's largest groups split and a smaller
+   group decided, `largest` reports the smaller size as the strength.
+   `weighted` reports the largest group on the winning side, so the same
+   verdict locks earlier in ranked pairs.  This affects 8–25 pairs a season.
+
+These few pairs still move 30–100 teams by a place or more, because ranked
+pairs propagates every locked verdict.  Very few of those moves reach the
+top 25: at power 1 the top 10 is identical in all four seasons, and at
+most one team per season enters or leaves the top 25.
+
+---
+
 ## Getting real game data
 
 `fetch_games.py` pulls a season from [CollegeFootballData.com]
