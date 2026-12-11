@@ -226,6 +226,19 @@ class FBSRoundRobinRanker:
     # shared groups favour it in gives up H of that margin.
     HEAD_TO_HEAD_WEIGHT = 0.0
 
+    # For the weighted modes: what a group of n teams weighs before
+    # GROUP_WEIGHT_POWER is applied.  "games" (the default) is n - 1, the
+    # games each member played inside it, so a 2-team group weighs 1, a
+    # 4-team group 3.  "teams" is n, so they weigh 2 and 4: larger groups
+    # still count for more, but by a smaller ratio.
+    GROUP_WEIGHT_BASE = "games"
+
+    # For the weighted modes: count every game as a 2-team group of its own,
+    # weighted like any other group, alongside the larger groups it belongs
+    # to.  A game between teams with no common opponent already IS its own
+    # 2-team group, so it is not counted twice.  A split series casts no vote.
+    HEAD_TO_HEAD_AS_GROUP = False
+
     #: What to do when a pair of teams meets more than once.
     #: "combine" (default) counts every meeting, so a split season series is a
     #: 1-1 record with points from both games; "error" refuses the dataset;
@@ -775,13 +788,18 @@ class FBSRoundRobinRanker:
         See _strength_order for how ranked pairs uses them.
         """
         power = float(self.GROUP_WEIGHT_POWER)
+        if self.GROUP_WEIGHT_BASE not in ("games", "teams"):
+            raise ValueError(
+                f"GROUP_WEIGHT_BASE must be 'games' or 'teams', "
+                f"got {self.GROUP_WEIGHT_BASE!r}")
+        offset = 1 if self.GROUP_WEIGHT_BASE == "games" else 0
         net = 0.0                 # positive favours team_a
         votes = []
         for clique in shared:
             verdict = self._verdict_in_group(team_a, team_b, clique)
             if verdict is None:
                 continue
-            weight = (len(clique) - 1) ** power
+            weight = (len(clique) - offset) ** power
             net += -verdict[0] * weight
             votes.append((len(clique), verdict))
 
@@ -789,6 +807,8 @@ class FBSRoundRobinRanker:
         # HEAD_TO_HEAD_WEIGHT).  It is recorded as a 2-team "group" with no
         # margin, so it never supplies a score-based tiebreak.
         h2h = float(self.HEAD_TO_HEAD_WEIGHT)
+        if self.HEAD_TO_HEAD_AS_GROUP and not any(len(c) == 2 for c in shared):
+            h2h += (2 - offset) ** power
         if h2h:
             results = self.get_results(team_a, team_b)
             wins_a = sum(1 for sa, sb in results if sa > sb)

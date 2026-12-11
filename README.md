@@ -269,6 +269,34 @@ first.  Prototyped on 2026, it moves Oklahoma State to just below Tulsa
 results: Rutgers (3–9), Michigan State (4–8) or Purdue (3–9) reach the top
 25 at several settings.  It is not in the code.
 
+### Every game as a group, weighted by team count
+
+Two more settings for the weighted modes:
+
+- `HEAD_TO_HEAD_AS_GROUP = True` counts every game as a 2-team group of its
+  own, weighted like any other group, alongside the larger groups it belongs
+  to.  A game between teams with no common opponent already is its own 2-team
+  group, so it is not counted twice.
+- `GROUP_WEIGHT_BASE = "teams"` weighs a group of n teams n (to the power)
+  instead of n − 1, so 2-, 3- and 4-team groups weigh 2, 3 and 4 at power 1.
+
+| `weighted` | 2022–2025 contradictions | bowls | 2026: Oklahoma State | its loss to Tulsa | its win over Colorado |
+|---|---|---|---|---|---|
+| `games`, power 1 | 396 (13.3%) | 93 / 176 | #11 | 1 | 18 |
+| `games` + game as group, power 1 | 375 (12.6%) | 94 / 176 | #11 | 1 | 19 |
+| `teams`, power 1 | 395 (13.3%) | 93 / 176 | #11 | 2 | 24 |
+| `teams` + game as group, power 1 | 364 (12.3%) | 93 / 176 | #11 | 2 | 26 |
+| `teams` + game as group, power 0.5 | 357 (12.0%) | 92 / 176 | #11 | 1.4 | 13.4 |
+| `teams` + game as group, power 2 | 384 (12.9%) | 92 / 176 | #15 | 4 | 100 |
+
+Counting every game as a group is consistent with how the larger groups are
+already counted, and it lowers contradictions (partly by construction, as
+with `HEAD_TO_HEAD_WEIGHT`).  It does not change Oklahoma State, for the same
+reason the vote did not: every game's winner gains the same weight, including
+Oklahoma State in the wins that outrank its loss to Tulsa.  At power 2 it
+reaches #15 only because TCU (5–7), Baylor (6–6) and Iowa State (6–6) rise to
+#12–14, as in the overlap tests above.
+
 ### Fractional powers and exact ties
 
 At fractional powers the weights are irrational, so the same net weight could

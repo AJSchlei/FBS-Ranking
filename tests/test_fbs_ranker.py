@@ -2218,3 +2218,41 @@ class TestHeadToHeadVote(unittest.TestCase):
         a = close._pairwise_compare("A", "B", self.cliques(close))[1][3]
         b = rout._pairwise_compare("A", "B", self.cliques(rout))[1][3]
         self.assertEqual(a, b)
+
+
+class TestHeadToHeadAsGroup(unittest.TestCase):
+    """GROUP_WEIGHT_BASE and HEAD_TO_HEAD_AS_GROUP."""
+
+    cliques = staticmethod(TestHeadToHeadVote.cliques)
+    UPSET = TestHeadToHeadVote.UPSET     # B beat A; both 3-team groups favour A
+
+    def verdict(self, games, base="games", as_group=False):
+        r = make_ranker(*games)
+        r.GROUP_WEIGHTING = "weighted"
+        r.GROUP_TIEBREAK = "point_diff"
+        r.GROUP_WEIGHT_BASE = base
+        r.HEAD_TO_HEAD_AS_GROUP = as_group
+        return r._pairwise_compare("A", "B", self.cliques(r))
+
+    def test_defaults(self):
+        self.assertEqual(FBSRoundRobinRanker.GROUP_WEIGHT_BASE, "games")
+        self.assertFalse(FBSRoundRobinRanker.HEAD_TO_HEAD_AS_GROUP)
+
+    def test_teams_base_weighs_groups_by_team_count(self):
+        cmp, strength = self.verdict(self.UPSET, base="teams")
+        self.assertEqual((cmp, strength[3]), (-1, 6.0))      # 3 + 3
+
+    def test_game_counts_as_a_two_team_group(self):
+        cmp, strength = self.verdict(self.UPSET, base="teams", as_group=True)
+        self.assertEqual((cmp, strength[3]), (-1, 4.0))      # 3 + 3 - 2
+        cmp, strength = self.verdict(self.UPSET, as_group=True)
+        self.assertEqual((cmp, strength[3]), (-1, 3.0))      # 2 + 2 - 1
+
+    def test_lone_game_is_not_counted_twice(self):
+        lone = (("A", "B", 21, 14),)
+        self.assertEqual(self.verdict(lone, base="teams", as_group=True)[1][3],
+                         self.verdict(lone, base="teams")[1][3])
+
+    def test_unknown_base_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.verdict(self.UPSET, base="players")
