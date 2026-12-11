@@ -2256,3 +2256,59 @@ class TestHeadToHeadAsGroup(unittest.TestCase):
     def test_unknown_base_is_rejected(self):
         with self.assertRaises(ValueError):
             self.verdict(self.UPSET, base="players")
+
+
+class TestShadowConfiguration(unittest.TestCase):
+    """The shadow ranking runs alongside the official one, never instead."""
+
+    REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def test_settings(self):
+        from fbs_ranker import SHADOW_SETTINGS
+        self.assertEqual(SHADOW_SETTINGS, {
+            "GROUP_WEIGHTING": "weighted", "GROUP_WEIGHT_BASE": "teams",
+            "HEAD_TO_HEAD_AS_GROUP": True, "GROUP_WEIGHT_POWER": 1.0,
+            "HEAD_TO_HEAD_WEIGHT": 0.0})
+
+    def test_official_defaults_are_untouched(self):
+        FBSRoundRobinRanker.shadow()
+        r = FBSRoundRobinRanker()
+        self.assertEqual(r.GROUP_WEIGHTING, "largest")
+        self.assertFalse(r.HEAD_TO_HEAD_AS_GROUP)
+
+    def test_unknown_setting_is_rejected(self):
+        with self.assertRaises(AttributeError):
+            FBSRoundRobinRanker().apply_settings({"GROUP_WEIGHTNG": "x"})
+
+    def test_copy_matches_a_fresh_shadow_ranker(self):
+        path = os.path.join(self.REPO, "games_2025.csv")
+        if not os.path.exists(path):
+            self.skipTest("games_2025.csv not present")
+        official = FBSRoundRobinRanker()
+        official.load_csv(path)
+        before = official.rank()
+        fresh = FBSRoundRobinRanker.shadow()
+        fresh.load_csv(path)
+        self.assertEqual(official.as_shadow().rank(), fresh.rank())
+        self.assertNotEqual(before, fresh.rank())
+        self.assertEqual(official.rank(), before)    # the original is unchanged
+
+    def test_shadow_path(self):
+        from fbs_ranker import shadow_path
+        self.assertEqual(shadow_path("rankings.csv"), "rankings_shadow.csv")
+        self.assertEqual(shadow_path("out/r.2026.csv"), "out/r.2026_shadow.csv")
+        self.assertEqual(shadow_path("rankings"), "rankings_shadow")
+        self.assertEqual(shadow_path("my.dir/rankings"), "my.dir/rankings_shadow")
+
+    def test_compare_writes_both_files(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "r.csv")
+            done = subprocess.run(
+                [sys.executable, os.path.join(self.REPO, "fbs_ranker.py"),
+                 os.path.join(self.REPO, "games_2025.csv"),
+                 "--compare", "--output", out],
+                capture_output=True, text=True, check=True)
+            self.assertIn("OFFICIAL vs SHADOW", done.stdout)
+            self.assertTrue(os.path.exists(out))
+            self.assertTrue(os.path.exists(os.path.join(tmp, "r_shadow.csv")))

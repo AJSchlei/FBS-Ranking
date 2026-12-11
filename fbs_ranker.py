@@ -48,6 +48,7 @@ CSV format (input):
     Optional column:  date  (ignored by the ranker)
 """
 
+import copy
 import csv
 import sys
 import argparse
@@ -78,6 +79,19 @@ class DuplicateGameError(ValueError):
     Real seasons do hit this: a conference championship game is often a rematch
     of a regular-season meeting.
     """
+
+#: The shadow configuration: published alongside the official ranking to watch
+#: how it would have done, never instead of it.  Every game counts as a 2-team
+#: group, groups are weighted by team count, and ranked pairs orders verdicts
+#: by their net weight.  See "Shadow ranking" in the README for why.
+SHADOW_SETTINGS = {
+    "GROUP_WEIGHTING": "weighted",
+    "GROUP_WEIGHT_BASE": "teams",
+    "HEAD_TO_HEAD_AS_GROUP": True,
+    "GROUP_WEIGHT_POWER": 1.0,
+    "HEAD_TO_HEAD_WEIGHT": 0.0,
+}
+
 
 class FBSRoundRobinRanker:
     """
@@ -277,6 +291,28 @@ class FBSRoundRobinRanker:
     # ------------------------------------------------------------------
     # Data loading
     # ------------------------------------------------------------------
+
+    @classmethod
+    def shadow(cls, on_duplicate: str = "combine") -> "FBSRoundRobinRanker":
+        """A ranker set to SHADOW_SETTINGS rather than the official defaults."""
+        ranker = cls(on_duplicate=on_duplicate)
+        ranker.apply_settings(SHADOW_SETTINGS)
+        return ranker
+
+    def apply_settings(self, settings: dict) -> None:
+        """Override class-level settings on this ranker only."""
+        for name, value in settings.items():
+            if not hasattr(type(self), name):
+                raise AttributeError(f"unknown setting {name!r}")
+            setattr(self, name, value)
+        self._metrics_cache = None
+        self._acyclic_cache = {}
+
+    def as_shadow(self) -> "FBSRoundRobinRanker":
+        """A copy of this ranker, with the same games, set to SHADOW_SETTINGS."""
+        twin = copy.copy(self)
+        twin.apply_settings(SHADOW_SETTINGS)
+        return twin
 
     def load_csv(self, filepath: str) -> None:
         """Load game results from a CSV file.
@@ -1301,6 +1337,41 @@ def print_rankings(results: list) -> None:
     print()
 
 
+def print_comparison(official: list, shadow: list) -> None:
+    """Print the official and shadow rankings side by side."""
+    shadow_rank = {row["team"]: row["rank"] for row in shadow}
+    official_rank = {row["team"]: row["rank"] for row in official}
+    print("\n" + "=" * 58)
+    print("  OFFICIAL vs SHADOW RANKING")
+    print("=" * 58)
+    print(f"{'Off':>4}  {'Team':<26}{'W-L':>7}  {'Shadow':>6}  {'Move':>5}")
+    print("-" * 58)
+    for row in official:
+        move = row["rank"] - shadow_rank[row["team"]]
+        arrow = f"+{move}" if move > 0 else (str(move) if move else "=")
+        record = f"{row['overall_wins']}-{row['overall_losses']}"
+        print(f"{row['rank']:>4}  {row['team']:<26}{record:>7}  "
+              f"{shadow_rank[row['team']]:>6}  {arrow:>5}")
+    moved = sum(1 for t in official_rank if official_rank[t] != shadow_rank[t])
+    top = {t for t, r in official_rank.items() if r <= 25}
+    shadow_top = {t for t, r in shadow_rank.items() if r <= 25}
+    print("-" * 58)
+    print(f"Teams whose rank differs: {moved} of {len(official)}")
+    if top != shadow_top:
+        print(f"Top 25, shadow only:   {', '.join(sorted(shadow_top - top))}")
+        print(f"Top 25, official only: {', '.join(sorted(top - shadow_top))}")
+    print("Move is positive where the shadow ranks the team higher.")
+
+
+def shadow_path(filepath: str) -> str:
+    """rankings.csv -> rankings_shadow.csv; a name with no extension gets
+    _shadow appended."""
+    head, sep, tail = filepath.rpartition("/")
+    stem, dot, ext = tail.rpartition(".")
+    name = f"{stem}_shadow.{ext}" if dot and stem else f"{tail}_shadow"
+    return f"{head}{sep}{name}"
+
+
 def save_csv(results: list, filepath: str) -> None:
     """Save rankings to a CSV file."""
     fieldnames = [
@@ -1330,6 +1401,8 @@ Examples:
   python fbs_ranker.py games.csv --output rankings.csv
   python fbs_ranker.py --demo
   python fbs_ranker.py --demo --output demo_rankings.csv
+  python fbs_ranker.py games.csv --shadow
+  python fbs_ranker.py games.csv --compare --output rankings.csv
 
 CSV input format:
   Required columns: home_team, home_score, away_team, away_score
@@ -1348,13 +1421,24 @@ CSV input format:
         help="Also save rankings to this CSV file"
     )
 
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--shadow", action="store_true",
+        help="Rank with the shadow configuration instead of the official one"
+    )
+    mode.add_argument(
+        "--compare", action="store_true",
+        help="Rank both ways and print them side by side; with --output, the "
+             "shadow ranking is also saved, with _shadow added to the name"
+    )
+
     args = parser.parse_args()
 
     if not args.demo and not args.input:
         parser.print_help()
         sys.exit(1)
 
-    ranker = FBSRoundRobinRanker()
+    ranker = FBSRoundRobinRanker.shadow() if args.shadow else FBSRoundRobinRanker()
 
     if args.demo:
         print("Generating demo game data …")
@@ -1400,6 +1484,17 @@ CSV input format:
               f"them as if they did.")
 
     results = ranker.rank()
+
+    if args.compare:
+        shadow_results = ranker.as_shadow().rank()
+        print_comparison(results, shadow_results)
+        if args.output:
+            save_csv(results, args.output)
+            save_csv(shadow_results, shadow_path(args.output))
+        return
+
+    if args.shadow:
+        print("\nShadow configuration -- not the official ranking.")
     print_rankings(results)
 
     if args.output:

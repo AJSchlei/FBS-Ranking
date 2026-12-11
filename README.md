@@ -297,6 +297,42 @@ Oklahoma State in the wins that outrank its loss to Tulsa.  At power 2 it
 reaches #15 only because TCU (5–7), Baylor (6–6) and Iowa State (6–6) rise to
 #12–14, as in the overlap tests above.
 
+### Shadow ranking
+
+The official ranking stays on the defaults (`largest`).  A **shadow ranking**
+is published alongside it, to see over a season how a weighted ranking
+would have done, never instead of it.  It is `SHADOW_SETTINGS` in
+`fbs_ranker.py`:
+
+| setting | value |
+|---|---|
+| `GROUP_WEIGHTING` | `"weighted"` |
+| `GROUP_WEIGHT_BASE` | `"teams"` |
+| `HEAD_TO_HEAD_AS_GROUP` | `True` |
+| `GROUP_WEIGHT_POWER` | `1.0` |
+| `HEAD_TO_HEAD_WEIGHT` | `0.0` |
+
+Every round robin a pair shares votes, every game counts as a 2-team group
+of its own, and a group of n teams weighs n.  Several smaller groups can
+therefore outvote one larger one, both within a pair and in ranked pairs.
+Of the clean options measured above it contradicts the fewest results
+(364 of 2,968 across 2022–2025, against 409 for the official ranking).  Its
+bowl record is no different (93 of 176, against 91).
+
+Run it with `--shadow`, or `--compare` to see both side by side.  From
+Python, `FBSRoundRobinRanker.shadow()` returns a shadow ranker, and
+`ranker.as_shadow()` copies a loaded ranker into one.
+
+**Known weak spots, 2026 through December 6:**
+
+- **Oklahoma State (8–4) is #11**, against #58 officially.  Its loss to Tulsa
+  counts for less than its wins in a dense web of overlapping 4-team groups;
+  see the tests above.
+- **Houston (9–3) is #43**, against #9 officially, and below two teams it beat:
+  Oklahoma State, whose shared groups outvote that game, and Baylor (#42).
+- **Penn State (7–5) is #75**, against #17, because it lost to Rutgers, which
+  falls from #16 to #74.
+
 ### Fractional powers and exact ties
 
 At fractional powers the weights are irrational, so the same net weight could
@@ -1388,6 +1424,12 @@ python fbs_ranker.py --demo
 
 # Demo and save output
 python fbs_ranker.py --demo --output demo_rankings.csv
+
+# Rank with the shadow configuration instead (see "Shadow ranking")
+python fbs_ranker.py games.csv --shadow
+
+# Official and shadow side by side; saves rankings.csv and rankings_shadow.csv
+python fbs_ranker.py games.csv --compare --output rankings.csv
 ```
 
 ### Input CSV format
