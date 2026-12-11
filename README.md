@@ -230,7 +230,7 @@ only because weaker teams from the same conference are lifted past it.
 The cause sits outside the weighting.  Oklahoma State went 3–0 in several
 4-team groups, while its losses came where evidence is thinnest: Tulsa in a
 2-team group (weight 1), Iowa State by two points in 3-team groups (net 2),
-and Houston, which it beat out on in-group record in four shared groups
+and Houston, which it finished ahead of in three of their four shared groups
 despite losing the meeting.  Weighting can only rescale that evidence, not
 change what it says.
 
