@@ -2036,8 +2036,10 @@ class TestGroupWeighting(unittest.TestCase):
 
     def test_two_smaller_groups_outvote_one_larger(self):
         # (3-1) = 2 per 3-team group, 4 in total, beats (4-1) = 3.
-        cmp, strength = self.compare(self.build("weighted", 1.0))
-        self.assertEqual((cmp, strength[0]), (-1, 3))     # A over B, at size 3
+        for mode in ("weighted", "weighted_pair"):
+            cmp, strength = self.compare(self.build(mode, 1.0))
+            self.assertEqual((cmp, strength[0]), (-1, 3))  # A over B, size 3
+            self.assertAlmostEqual(strength[3], 1.0)        # net: 4 - 3
 
     def test_high_power_restores_largest(self):
         # 3**3 = 27 outweighs 2 * 2**3 = 16.
@@ -2068,3 +2070,48 @@ class TestGroupWeighting(unittest.TestCase):
         r = self.build("weighted", 1.0)
         ranks = {row["team"]: row["rank"] for row in r.rank()}
         self.assertLess(ranks["A"], ranks["B"])
+
+
+class TestWeightedCombining(unittest.TestCase):
+    """Under "weighted", ranked pairs orders group verdicts by net weight."""
+
+    # Two 3-team groups agree (net 2 + 2 = 4 at power 1) ...
+    TWO_SMALL = (3, 0.5, 5, 4.0)
+    # ... against one 4-team group alone (net 3), decided by a wider margin.
+    ONE_LARGE = (4, 0.67, 30, 3.0)
+    COMMON = (1, 0.9, 40)
+    BLEND = (0, 0.4, 50)
+
+    def order(self, mode, *strengths):
+        r = FBSRoundRobinRanker()
+        r.GROUP_WEIGHTING = mode
+        return sorted(strengths, key=r._strength_order, reverse=True)
+
+    def test_largest_locks_the_larger_group_first(self):
+        self.assertEqual(self.order("largest", self.TWO_SMALL, self.ONE_LARGE)[0],
+                         self.ONE_LARGE)
+
+    def test_weighted_pair_still_locks_the_larger_group_first(self):
+        self.assertEqual(
+            self.order("weighted_pair", self.TWO_SMALL, self.ONE_LARGE)[0],
+            self.ONE_LARGE)
+
+    def test_weighted_locks_the_heavier_verdict_first(self):
+        self.assertEqual(self.order("weighted", self.TWO_SMALL, self.ONE_LARGE)[0],
+                         self.TWO_SMALL)
+
+    def test_scores_do_not_outweigh_group_weight(self):
+        # A huge point-differential gap cannot lift a lighter verdict.
+        light = (4, 1.0, 999, 1.0)
+        heavy = (3, 0.0, 0, 2.0)
+        self.assertEqual(self.order("weighted", light, heavy)[0], heavy)
+
+    def test_group_verdicts_stay_above_lower_tiers(self):
+        thinnest = (3, 0.0, 0, 0.01)
+        ordered = self.order("weighted", self.BLEND, self.COMMON, thinnest)
+        self.assertEqual(ordered, [thinnest, self.COMMON, self.BLEND])
+
+    def test_full_ranking_runs(self):
+        for mode in FBSRoundRobinRanker.GROUP_WEIGHTING_MODES:
+            r = TestGroupWeighting.build(mode)
+            self.assertEqual(len(r.rank()), 6)

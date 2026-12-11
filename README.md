@@ -134,55 +134,74 @@ would make the result depend on something that has nothing to do with football.
 ## Weighting groups instead of letting the largest decide (experimental)
 
 By default (`GROUP_WEIGHTING = "largest"`, the method used for the 2025
-rankings) the largest group a pair shares settles that pair outright.  A
-4-team group overrides any number of 3-team groups that point the other way.
+rankings), larger groups win outright in two places:
 
-`GROUP_WEIGHTING = "weighted"` lets every shared group vote instead.  Each
-group votes for the team it ranks higher, with weight
+1. **Inside a pair.**  The largest group two teams share settles them.  A
+   4-team group overrides any number of 3-team groups pointing the other way.
+2. **In ranked pairs.**  Every verdict from a 4-team group locks in before
+   any verdict from a 3-team group, however many groups stand behind the
+   3-team one.
+
+`GROUP_WEIGHTING = "weighted"` replaces both with a vote.  Every group a pair
+shares votes for the team it ranks higher, with weight
 `(size − 1) ** GROUP_WEIGHT_POWER`; `size − 1` is the number of games each
-member played inside the group.  At the default power of 1, two 3-team groups
-(2 + 2) outvote one 4-team group (3); at power 3 they do not (16 against 27).
-Votes that balance exactly are silent, and the pair falls to common
-opponents, as before.
+member played inside the group.
 
-Only how **one pair's** groups are combined changes.  The tiers are untouched,
-and the verdict's strength is still the size of the largest group that voted
-for the winner, so ranked pairs still locks larger-group verdicts first.
+- **Inside a pair**, the heavier side wins.  At power 1, two 3-team groups
+  (2 + 2) outvote one 4-team group (3); at power 3 they do not (16 against
+  27).  Votes that balance exactly are silent, and the pair falls to common
+  opponents.
+- **In ranked pairs**, a verdict's net weight — the winning side's weight
+  minus the losing side's — decides when it locks in.  A verdict backed by
+  two agreeing 3-team groups (net 4) locks in before one backed by a single
+  4-team group (net 3).
+
+The weight comes from group sizes alone.  **Game scores play no part in it.**
+Scores keep only the roles they already had: breaking a tie on in-group record
+(which decides which way a group votes), and breaking ties between verdicts
+of equal weight.  Group verdicts of any weight still lock in before common
+opponents and the blend.
+
+`GROUP_WEIGHTING = "weighted_pair"` applies the vote inside a pair only, and
+leaves ranked pairs ordering verdicts by group size, as `largest` does.
 
 ### What it changes on real data
 
-Measured on the regular-season files for 2022–2025 (the bowl column ranks on
-the regular season and scores the postseason):
+Measured on the regular-season files for 2022–2025.  The bowl column ranks on
+the regular season and scores the postseason.
 
 | setting | record contradictions | bowls called |
 |---|---|---|
 | `largest` (default) | 409 / 2968 (13.8%) | 91 / 176 (51.7%) |
-| `weighted`, power 0 (every group equal) | 388 / 2968 (13.1%) | 94 / 176 (53.4%) |
-| `weighted`, power 0.5 | 407 / 2968 (13.7%) | 92 / 176 (52.3%) |
-| `weighted`, power 1 | 409 / 2968 (13.8%) | 92 / 176 (52.3%) |
-| `weighted`, power 2 | 408 / 2968 (13.7%) | 90 / 176 (51.1%) |
-| `weighted`, power 3 | 409 / 2968 (13.8%) | 90 / 176 (51.1%) |
+| `weighted_pair`, power 1 | 409 / 2968 (13.8%) | 92 / 176 (52.3%) |
+| `weighted`, power 0 (every group equal) | 386 / 2968 (13.0%) | 95 / 176 (54.0%) |
+| `weighted`, power 0.5 | 392 / 2968 (13.2%) | 96 / 176 (54.5%) |
+| `weighted`, power 1 | 396 / 2968 (13.3%) | 93 / 176 (52.8%) |
+| `weighted`, power 2 | 409 / 2968 (13.8%) | 91 / 176 (51.7%) |
+| `weighted`, power 3 | 412 / 2968 (13.9%) | 91 / 176 (51.7%) |
 
-None of these differences is outside the noise; the bowl interval alone is
-about ±7.4 points.
+The lower powers contradict 13–23 fewer results across four seasons and call
+2–5 more bowls.  The direction is consistent, but the bowl difference is well
+inside the ±7.4-point interval, and the contradiction difference is a few
+games a season.  It is a lean, not proof.
 
-**The case this mode was built for is rare.**  A pair whose larger group is
-outvoted by smaller ones occurs 0–3 times a season at power 1.  Most of what
-the mode changes comes from two side effects of voting:
+**Weighting inside a pair alone changes little.**  A pair whose larger group
+is outvoted by smaller ones occurs 0–3 times a season at power 1.  Most of
+what `weighted_pair` changes comes from two side effects of voting:
 
 1. **Majorities among equal-sized groups.**  Under `largest`, two 4-team
-   groups against one is a disagreement, so that size is skipped.  Under
-   `weighted` the two outvote the one.  This flips 6–10 pairs a season, and
-   it happens at any power.
+   groups against one is a disagreement, so that size is skipped.  A vote lets
+   the two win.  This flips 6–10 pairs a season, at any power.
 2. **Stronger verdicts.**  When a pair's largest groups split and a smaller
-   group decided, `largest` reports the smaller size as the strength.
-   `weighted` reports the largest group on the winning side, so the same
-   verdict locks earlier in ranked pairs.  This affects 8–25 pairs a season.
+   group decided, `largest` reports the smaller size as the strength.  The
+   vote reports the largest group on the winning side.  This affects 8–25
+   pairs a season.
 
-These few pairs still move 30–100 teams by a place or more, because ranked
-pairs propagates every locked verdict.  Very few of those moves reach the
-top 25: at power 1 the top 10 is identical in all four seasons, and at
-most one team per season enters or leaves the top 25.
+**Weighting in ranked pairs is where the change is.**  At power 1, `weighted`
+moves 105–114 teams a season and replaces 3–7 of the top 25.  The top 10 is
+unchanged in 2023 and 2024 and reshuffled in 2022 and 2025.
+
+---
 
 ---
 

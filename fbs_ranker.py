@@ -195,11 +195,16 @@ class FBSRoundRobinRanker:
     # Larger groups still count for more, but can be outvoted -- two 3-team
     # groups (2 + 2) outweigh one 4-team group (3) at power 1.  An exact tie
     # in weight is silent, and the pair falls through to common opponents.
+    # The NET weight (for minus against) is also the verdict's strength in
+    # ranked pairs, so a verdict backed by several smaller groups can lock in
+    # ahead of one backed by a single larger group.  The weight comes from
+    # group sizes alone; game scores play no part in it.  Group verdicts
+    # still always outrank common opponents and the blend.
     #
-    # This changes only how ONE pair's groups are combined.  The verdict's
-    # strength is still the largest group that voted for the winner, so
-    # ranked pairs keeps locking larger-group verdicts first.
+    # "weighted_pair": the same vote inside each pair, but ranked pairs still
+    # orders verdicts by the largest group behind them, as "largest" does.
     GROUP_WEIGHTING = "largest"
+    GROUP_WEIGHTING_MODES = ("largest", "weighted_pair", "weighted")
 
     # For GROUP_WEIGHTING="weighted": how sharply weight grows with group
     # size.  size - 1 is the number of games each member played inside the
@@ -744,15 +749,16 @@ class FBSRoundRobinRanker:
     def _weighted_group_verdict(self, team_a: str, team_b: str, shared):
         """Combine every shared group's verdict, weighted by group size.
 
-        Used when GROUP_WEIGHTING is "weighted".  Each group that can separate
+        Used when GROUP_WEIGHTING is "weighted" or "weighted_pair".  Each group that can separate
         the two teams votes for the one it ranks higher, with weight
         (size - 1) ** GROUP_WEIGHT_POWER.  Returns ``(cmp, strength)`` as
         _pairwise_compare does, or None if no group could separate them or
         the votes balance exactly.
 
-        The strength is ``(size, win_pct_gap, point_diff_gap)`` of the largest
-        group that voted for the winner, so ranked pairs still orders verdicts
-        by the size of the group behind them.
+        The strength is ``(size, win_pct_gap, point_diff_gap, net_weight)``:
+        the first three describe the largest group that voted for the winner,
+        and net_weight is the winning side's weight minus the losing side's.
+        See _strength_order for how ranked pairs uses them.
         """
         power = float(self.GROUP_WEIGHT_POWER)
         net = 0.0                 # positive favours team_a
@@ -773,7 +779,26 @@ class FBSRoundRobinRanker:
         at_size = [v for s, v in support if s == size]
         return cmp, (size,
                      max(v[1] for v in at_size),
-                     max(v[2] for v in at_size))
+                     max(v[2] for v in at_size),
+                     abs(net))
+
+    def _strength_order(self, strength) -> tuple:
+        """Sort key for ranked pairs: larger means lock in earlier.
+
+        "largest" and "weighted_pair" order by deciding group size, then
+        in-group win percentage gap, then point differential gap.
+
+        "weighted" puts every group verdict in one tier above common
+        opponents (1) and the blend (0), and orders within it by net group
+        weight first.  Group size, then the existing win percentage and point
+        differential gaps, only break ties in weight.
+        """
+        size = strength[0]
+        if self.GROUP_WEIGHTING == "weighted" and len(strength) > 3:
+            return (2, strength[3], size, strength[1], strength[2])
+        if self.GROUP_WEIGHTING == "weighted":
+            return (min(size, 2), 0.0, size, strength[1], strength[2])
+        return (size, strength[1], strength[2])
 
     def _pairwise_compare(self, team_a: str, team_b: str,
                           all_cliques: list) -> tuple:
@@ -812,11 +837,11 @@ class FBSRoundRobinRanker:
             key=lambda c: -len(c),
         )
 
-        if self.GROUP_WEIGHTING not in ("largest", "weighted"):
+        if self.GROUP_WEIGHTING not in self.GROUP_WEIGHTING_MODES:
             raise ValueError(
-                f"GROUP_WEIGHTING must be 'largest' or 'weighted', "
+                f"GROUP_WEIGHTING must be one of {self.GROUP_WEIGHTING_MODES}, "
                 f"got {self.GROUP_WEIGHTING!r}")
-        if self.GROUP_WEIGHTING == "weighted":
+        if self.GROUP_WEIGHTING != "largest":
             weighted = self._weighted_group_verdict(team_a, team_b, shared)
             if weighted is not None:
                 return weighted
@@ -965,7 +990,10 @@ class FBSRoundRobinRanker:
 
         # Strongest first: biggest deciding group, then the most decisive
         # margin inside it.  Team names break remaining ties deterministically.
-        candidates.sort(key=lambda c: (-c[0][0], -c[0][1], -c[0][2], c[1], c[2]))
+        # Under GROUP_WEIGHTING="weighted" the net group weight leads instead
+        # of group size; see _strength_order.
+        candidates.sort(key=lambda c: (
+            tuple(-x for x in self._strength_order(c[0])), c[1], c[2]))
 
         # ---- Lock verdicts in strongest-first (Tideman's ranked pairs) ----
         # A verdict is discarded if the verdicts already locked in imply the
