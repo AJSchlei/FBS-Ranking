@@ -234,6 +234,41 @@ and Houston, which it finished ahead of in three of their four shared groups
 despite losing the meeting.  Weighting can only rescale that evidence, not
 change what it says.
 
+### A vote for the game itself
+
+`HEAD_TO_HEAD_WEIGHT` (H, default 0) gives the weighted modes one more vote:
+the game itself votes for whoever won the season series, worth H, alongside
+the shared groups.  It uses only who won, never the score, and a split series
+casts no vote.  It is on the same scale as a group's weight (a 4-team group
+weighs 3 at power 1).
+
+| `weighted`, power 1 | 2022–2025 contradictions | bowls | 2026: Oklahoma State | Houston |
+|---|---|---|---|---|
+| H = 0 | 396 (13.3%) | 93 / 176 | #11 | #37 |
+| H = 1 | 373 (12.6%) | 92 / 176 | #11 | #43 |
+| H = 3 | 353 (11.9%) | 92 / 176 | #11 | #12 |
+| H = 6 | 341 (11.5%) | 93 / 176 | #12 | #10 |
+| H = 10 | 329 (11.1%) | 96 / 176 | #13 | #10 |
+
+Contradictions fall steadily, but that is partly by construction: the vote
+pushes the ranking toward the very results that measure counts.  The bowls,
+which it cannot see, do not move outside the noise.
+
+**It settles one kind of case, not the other.**  Where a team lost a meeting
+that its shared groups favour it in, the vote can cancel or overturn the
+groups: at H = 6, Houston, which beat Oklahoma State, moves above it.  But a
+loss in thin evidence still counts for little, because every winner gets the
+vote, including the winners of the strong results that outrank it.  At H = 6
+Oklahoma State's loss to Tulsa weighs 7, and its own wins weigh 13–24, so
+the loss still locks in last.
+
+A *floor* — raising every result that agrees with the series winner to at
+least F, without adding to stronger ones — does make the Tulsa loss lock in
+first.  Prototyped on 2026, it moves Oklahoma State to just below Tulsa
+(about #48–58, close to where `largest` puts it), and also lifts other thin
+results: Rutgers (3–9), Michigan State (4–8) or Purdue (3–9) reach the top
+25 at several settings.  It is not in the code.
+
 ### Fractional powers and exact ties
 
 At fractional powers the weights are irrational, so the same net weight could

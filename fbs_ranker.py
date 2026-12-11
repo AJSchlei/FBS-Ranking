@@ -213,6 +213,19 @@ class FBSRoundRobinRanker:
     # group always outweighs every smaller one combined.
     GROUP_WEIGHT_POWER = 1.0
 
+    # For the weighted modes: an extra vote, worth this much, that the game
+    # itself casts for whoever won the season series between the two teams,
+    # alongside the votes of their shared groups.  It uses only who won,
+    # never the score, and a split series casts no vote.  0 turns it off.
+    #
+    # It is on the same scale as a group's weight: at power 1 a 4-team group
+    # weighs 3.  A 2-team group -- a game between teams with no common
+    # opponent -- weighs 1, the least there is, so without this vote a
+    # non-conference loss is the easiest verdict for ranked pairs to discard.
+    # With it, that verdict weighs 1 + H, and a team that lost a meeting its
+    # shared groups favour it in gives up H of that margin.
+    HEAD_TO_HEAD_WEIGHT = 0.0
+
     #: What to do when a pair of teams meets more than once.
     #: "combine" (default) counts every meeting, so a split season series is a
     #: 1-1 record with points from both games; "error" refuses the dataset;
@@ -749,9 +762,10 @@ class FBSRoundRobinRanker:
     def _weighted_group_verdict(self, team_a: str, team_b: str, shared):
         """Combine every shared group's verdict, weighted by group size.
 
-        Used when GROUP_WEIGHTING is "weighted" or "weighted_pair".  Each group that can separate
-        the two teams votes for the one it ranks higher, with weight
-        (size - 1) ** GROUP_WEIGHT_POWER.  Returns ``(cmp, strength)`` as
+        Used when GROUP_WEIGHTING is "weighted" or "weighted_pair".  Each
+        group that can separate the two teams votes for the one it ranks
+        higher, with weight (size - 1) ** GROUP_WEIGHT_POWER, and the series
+        winner gets HEAD_TO_HEAD_WEIGHT more.  Returns ``(cmp, strength)`` as
         _pairwise_compare does, or None if no group could separate them or
         the votes balance exactly.
 
@@ -770,6 +784,19 @@ class FBSRoundRobinRanker:
             weight = (len(clique) - 1) ** power
             net += -verdict[0] * weight
             votes.append((len(clique), verdict))
+
+        # The meeting itself votes for the series winner (see
+        # HEAD_TO_HEAD_WEIGHT).  It is recorded as a 2-team "group" with no
+        # margin, so it never supplies a score-based tiebreak.
+        h2h = float(self.HEAD_TO_HEAD_WEIGHT)
+        if h2h:
+            results = self.get_results(team_a, team_b)
+            wins_a = sum(1 for sa, sb in results if sa > sb)
+            wins_b = sum(1 for sa, sb in results if sb > sa)
+            if wins_a != wins_b:
+                direction = -1 if wins_a > wins_b else 1
+                net += -direction * h2h
+                votes.append((2, (direction, 0.0, 0)))
 
         # Fractional powers make the weights irrational, so the same total
         # can differ in its last bit depending on the order the groups were

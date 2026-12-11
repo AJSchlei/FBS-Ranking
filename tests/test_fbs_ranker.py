@@ -2150,3 +2150,71 @@ class TestWeightedIsOrderIndependent(unittest.TestCase):
             self.assertEqual(r._weighted_group_verdict(a, b, groups),
                              r._weighted_group_verdict(a, b, groups[::-1]),
                              (a, b))
+
+
+class TestHeadToHeadVote(unittest.TestCase):
+    """HEAD_TO_HEAD_WEIGHT adds a vote for the series winner."""
+
+    @staticmethod
+    def cliques(r):
+        import networkx as nx
+        g = nx.Graph()
+        g.add_edges_from(r._game_map)
+        return list(nx.find_cliques(g))
+
+    def build(self, h2h, *games):
+        r = make_ranker(*games)
+        r.GROUP_WEIGHTING = "weighted"
+        r.HEAD_TO_HEAD_WEIGHT = h2h
+        return r
+
+    # B beat A, but A finished ahead in both shared 3-team groups (2 + 2 = 4):
+    # A 1-1 with a +20 margin against B's 1-1 at -1 in {A,B,C}, and likewise
+    # in {A,B,D}.
+    UPSET = (("B", "A", 21, 20), ("A", "C", 41, 20), ("C", "B", 21, 20),
+             ("A", "D", 41, 20), ("D", "B", 21, 20))
+
+    def test_default_is_off(self):
+        self.assertEqual(FBSRoundRobinRanker.HEAD_TO_HEAD_WEIGHT, 0.0)
+
+    def test_off_leaves_group_verdict(self):
+        r = self.build(0.0, *self.UPSET)
+        r.GROUP_TIEBREAK = "point_diff"
+        cmp, strength = r._pairwise_compare("A", "B", self.cliques(r))
+        self.assertEqual((cmp, strength[3]), (-1, 4.0))
+
+    def test_reduces_margin_against_the_winner(self):
+        r = self.build(3.0, *self.UPSET)
+        r.GROUP_TIEBREAK = "point_diff"
+        cmp, strength = r._pairwise_compare("A", "B", self.cliques(r))
+        self.assertEqual((cmp, strength[3]), (-1, 1.0))
+
+    def test_large_enough_weight_overturns_groups(self):
+        r = self.build(5.0, *self.UPSET)
+        r.GROUP_TIEBREAK = "point_diff"
+        cmp, strength = r._pairwise_compare("A", "B", self.cliques(r))
+        self.assertEqual((cmp, strength[0], strength[3]), (1, 2, 1.0))
+
+    def test_exact_balance_falls_through(self):
+        r = self.build(4.0, *self.UPSET)
+        r.GROUP_TIEBREAK = "point_diff"
+        shared = [c for c in self.cliques(r) if "A" in c and "B" in c]
+        self.assertIsNone(r._weighted_group_verdict("A", "B", shared))
+
+    def test_strengthens_a_lone_game(self):
+        r = self.build(2.0, ("A", "B", 21, 14))
+        cmp, strength = r._pairwise_compare("A", "B", self.cliques(r))
+        self.assertEqual((cmp, strength[3]), (-1, 3.0))
+
+    def test_split_series_casts_no_vote(self):
+        r = self.build(2.0, ("A", "B", 21, 14), ("B", "A", 21, 14))
+        r.on_duplicate = "combine"
+        shared = [c for c in self.cliques(r) if "A" in c and "B" in c]
+        self.assertIsNone(r._weighted_group_verdict("A", "B", shared))
+
+    def test_score_never_sets_its_weight(self):
+        close = self.build(2.0, ("A", "B", 21, 20))
+        rout = self.build(2.0, ("A", "B", 70, 0))
+        a = close._pairwise_compare("A", "B", self.cliques(close))[1][3]
+        b = rout._pairwise_compare("A", "B", self.cliques(rout))[1][3]
+        self.assertEqual(a, b)
