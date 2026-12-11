@@ -175,13 +175,13 @@ the regular season and scores the postseason.
 | `largest` (default) | 409 / 2968 (13.8%) | 91 / 176 (51.7%) |
 | `weighted_pair`, power 1 | 409 / 2968 (13.8%) | 92 / 176 (52.3%) |
 | `weighted`, power 0 (every group equal) | 386 / 2968 (13.0%) | 95 / 176 (54.0%) |
-| `weighted`, power 0.5 | 392 / 2968 (13.2%) | 96 / 176 (54.5%) |
+| `weighted`, power 0.5 | 393 / 2968 (13.2%) | 95 / 176 (54.0%) |
 | `weighted`, power 1 | 396 / 2968 (13.3%) | 93 / 176 (52.8%) |
 | `weighted`, power 2 | 409 / 2968 (13.8%) | 91 / 176 (51.7%) |
 | `weighted`, power 3 | 412 / 2968 (13.9%) | 91 / 176 (51.7%) |
 
 The lower powers contradict 13–23 fewer results across four seasons and call
-2–5 more bowls.  The direction is consistent, but the bowl difference is well
+2–4 more bowls.  The direction is consistent, but the bowl difference is well
 inside the ±7.4-point interval, and the contradiction difference is a few
 games a season.  It is a lean, not proof.
 
@@ -200,6 +200,48 @@ what `weighted_pair` changes comes from two side effects of voting:
 **Weighting in ranked pairs is where the change is.**  At power 1, `weighted`
 moves 105–114 teams a season and replaces 3–7 of the top 25.  The top 10 is
 unchanged in 2023 and 2024 and reshuffled in 2022 and 2025.
+
+### Overlapping groups, and why they are still counted separately
+
+Groups overlap, and `weighted` counts each one in full.  In 2026, Oklahoma
+State and Colorado share six 4-team groups; all six contain the same game
+between them and mostly the same third teams, yet together they give that
+pair a net weight of 18 where the median pair has 6.  The densely overlapping
+4-team groups of a 16-team conference pile up weight this way, which is how
+Oklahoma State (8–4) rises from #58 under `largest` to #11.
+
+Two ways of damping that were tried on 2026 and rejected:
+
+| variant | Oklahoma State | .500-or-worse teams in the top 25 |
+|---|---|---|
+| `largest` (default) | #58 | Rutgers 3–9 (#16), Michigan 6–6 (#21) |
+| `weighted`, power 1 | #11 | South Carolina 6–6 (#21), Michigan 6–6 (#22) |
+| `weighted`, power 2 | #15 | TCU 5–7 (#12), Baylor 6–6 (#13), Iowa State 6–6 (#14), South Carolina 6–6 (#25) |
+| `weighted`, power 3 | #12 | Iowa State 6–6 (#11), South Carolina 6–6 (#22), Michigan 6–6 (#23) |
+| each team counted once per side, power 1 | #15 | TCU 5–7 (#12), Baylor 6–6 (#13), Iowa State 6–6 (#14), South Carolina 6–6 (#25) |
+
+The last row weighs each side of a pair by 1 plus the number of *distinct*
+other teams across its groups, so a shared team or game counts once.  It is
+the principled fix for double counting, and across 2022–2025 it measures
+about the same as power 1 (392 contradictions, 93 bowls).  But neither it nor
+a higher power lowers Oklahoma State on its own merits: Oklahoma State drops
+only because weaker teams from the same conference are lifted past it.
+
+The cause sits outside the weighting.  Oklahoma State went 3–0 in several
+4-team groups, while its losses came where evidence is thinnest: Tulsa in a
+2-team group (weight 1), Iowa State by two points in 3-team groups (net 2),
+and Houston, which it beat out on in-group record in four shared groups
+despite losing the meeting.  Weighting can only rescale that evidence, not
+change what it says.
+
+### Fractional powers and exact ties
+
+At fractional powers the weights are irrational, so the same net weight could
+differ in its last bit depending on the order the groups were summed in, which
+follows the clique search and is not fixed.  Verdicts of equal weight were then
+locked in an arbitrary order: 2024 at power 0.5 gave 99 or 100 contradictions
+from run to run.  Net weights are now rounded to nine decimal places, and
+`TestWeightedIsOrderIndependent` checks it.
 
 ---
 

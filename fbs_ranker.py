@@ -771,7 +771,13 @@ class FBSRoundRobinRanker:
             net += -verdict[0] * weight
             votes.append((len(clique), verdict))
 
-        if abs(net) <= 1e-9:
+        # Fractional powers make the weights irrational, so the same total
+        # can differ in its last bit depending on the order the groups were
+        # summed in -- and that order follows the clique search, which is
+        # not fixed.  Rounding keeps verdicts of equal weight exactly equal,
+        # so ranked pairs breaks their tie by the documented keys instead.
+        net = round(net, 9)
+        if net == 0:
             return None
         cmp = -1 if net > 0 else 1
         support = [(size, v) for size, v in votes if v[0] == cmp]

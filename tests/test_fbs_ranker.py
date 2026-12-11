@@ -2115,3 +2115,38 @@ class TestWeightedCombining(unittest.TestCase):
         for mode in FBSRoundRobinRanker.GROUP_WEIGHTING_MODES:
             r = TestGroupWeighting.build(mode)
             self.assertEqual(len(r.rank()), 6)
+
+
+class TestWeightedIsOrderIndependent(unittest.TestCase):
+    """The order cliques are found in must not change a weighted verdict.
+
+    At fractional powers the weights are irrational, and summing them in a
+    different order used to change the last bit of the net weight -- enough
+    to reorder verdicts of equal weight in ranked pairs.
+    """
+
+    def test_reversed_clique_order_gives_identical_verdicts(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "games_2024.csv")
+        if not os.path.exists(path):
+            self.skipTest("games_2024.csv not present")
+        import networkx as nx
+        from collections import defaultdict
+        r = FBSRoundRobinRanker()
+        r.load_csv(path)
+        r.GROUP_WEIGHTING = "weighted"
+        r.GROUP_WEIGHT_POWER = 0.5
+        g = nx.Graph()
+        g.add_edges_from(r._game_map)
+        shared = defaultdict(list)
+        for clique in nx.find_cliques(g):
+            for a in clique:
+                for b in clique:
+                    if a < b:
+                        shared[(a, b)].append(clique)
+        for (a, b), groups in shared.items():
+            if len(groups) < 3:
+                continue
+            self.assertEqual(r._weighted_group_verdict(a, b, groups),
+                             r._weighted_group_verdict(a, b, groups[::-1]),
+                             (a, b))
