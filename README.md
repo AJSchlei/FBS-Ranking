@@ -8,6 +8,26 @@ evidence for every head-to-head judgement.  Two teams are compared inside the
 largest group they share; when those judgements conflict with each other, the
 one made inside the larger group wins.
 
+## Purpose
+
+The ranking says **who had the best season**, judged on the whole body of
+results.  It is not a prediction of any game, and not a claim about who is
+best at a given moment.
+
+It is produced twice a season:
+
+1. **End of regular season** (after Army–Navy), from `games_YYYY.csv`, to
+   inform what postseason matchups would be appropriate.
+2. **Final**, after every postseason game, from `games_YYYY_both.csv`.  Bowls
+   and the playoff are part of the season and count like any other game.
+
+Measures are judged against that purpose.  How often the ranking contradicts
+results on the field is a measure of it.  How often it picks bowl winners is
+not: it is kept only as a sanity check, and a coin-flip score there is no
+mark against a season ranking.  Earlier, in-season snapshots are not a goal
+yet; making them steadier and closer to the end-of-season ranking is possible
+future work.
+
 ---
 
 ## Algorithm
@@ -424,7 +444,9 @@ Conference championship games are part of the regular season as CFBD files
 them, so `regular` already runs through Army-Navy; `both` adds the bowls and
 the playoff.  This repository carries each season in both forms —
 `games_2024.csv` and `games_2024_both.csv` — because the choice is a question
-about what the ranking is *for*, not one the data settles.
+about what the ranking is *for*, not one the data settles.  The answer is
+both: the regular-season file gives the end-of-regular-season ranking, and the
+`_both` file the final one (see [Purpose](#purpose)).
 
 The postseason is about 45 games against 900, but its effect is larger than
 that suggests, because bowls are cross-conference edges and the graph is short
@@ -902,6 +924,9 @@ differential decide", not "declare more ties".
 
 ### Does any of this predict anything?
 
+*This ranking is not meant to predict (see [Purpose](#purpose)); the bowl
+test below is a sanity check, not a criterion for choosing between settings.*
+
 Every tuning decision above is judged on *record inversions*, which measures
 whether a finished ranking looks defensible.  It says nothing about whether the
 ranking knows anything.  The postseason gives a held-out test: rank on the
@@ -957,6 +982,10 @@ verdicts first, so a blend verdict is discarded whenever it contradicts one.
 ---
 
 ## When a ranking is worth generating
+
+*The ranking is published at the end of the regular season and after the
+postseason (see [Purpose](#purpose)).  The measurements below are kept for
+possible future work on earlier snapshots.*
 
 A ranking is defensible at every point in a season in the sense that it is
 built only from results already played.  That is not the same as the ranking
