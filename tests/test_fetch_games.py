@@ -471,3 +471,61 @@ class TestClassificationMustBeExplicit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestSnapshots(unittest.TestCase):
+    """--snapshot cuts the regular season at the conference championships."""
+
+    @staticmethod
+    def game(home, away, date, notes=None, conf=("SEC", "SEC"), fbs=True,
+             season="regular"):
+        g = fbs_game(home, 21, away, 14, date=date)
+        g.update(notes=notes, seasonType=season,
+                 homeConference=conf[0], awayConference=conf[1])
+        if not fbs:
+            g["awayClassification"] = "fcs"
+        return g
+
+    def season(self):
+        return [
+            self.game("A", "B", "2026-11-28"),
+            self.game("A", "C", "2026-12-05", notes="SEC Championship"),
+            self.game("D", "E", "2026-12-05", notes="FCS Championship - Second Round",
+                      conf=("Big Sky", "MVFC"), fbs=False),
+            self.game("Army", "Navy", "2026-12-12", conf=("American", "American")),
+        ]
+
+    def teams(self, games):
+        return [(g["homeTeam"], g["awayTeam"]) for g in games]
+
+    def test_finds_only_fbs_conference_title_games(self):
+        found = [g for g in self.season() if fetch_games.is_conference_championship(g)]
+        self.assertEqual(self.teams(found), [("A", "C")])
+
+    def test_a_cross_conference_or_postseason_game_is_not_one(self):
+        self.assertFalse(fetch_games.is_conference_championship(self.game(
+            "A", "B", "2027-01-25", notes="CFP National Championship",
+            conf=("SEC", "Big Ten"), season="postseason")))
+        self.assertFalse(fetch_games.is_conference_championship(self.game(
+            "A", "B", "2027-01-25", notes="CFP National Championship",
+            season="postseason")))
+
+    def test_after_keeps_the_title_game_and_drops_army_navy(self):
+        kept, _ = fetch_games.apply_snapshot(self.season(), "after-championships")
+        self.assertEqual(self.teams(kept), [("A", "B"), ("A", "C"), ("D", "E")])
+
+    def test_before_also_drops_the_title_game(self):
+        kept, _ = fetch_games.apply_snapshot(self.season(), "before-championships")
+        self.assertEqual(self.teams(kept), [("A", "B"), ("D", "E")])
+
+    def test_a_season_without_title_games_is_unchanged(self):
+        games = [self.game("A", "B", "2027-11-28"),
+                 self.game("Army", "Navy", "2027-12-11", conf=("American", "American"))]
+        kept, found = fetch_games.apply_snapshot(games, "before-championships")
+        self.assertEqual((self.teams(kept), found), (self.teams(games), []))
+
+    def test_snapshot_needs_the_regular_season(self):
+        with self.assertRaises(SystemExit):
+            fetch_games.main(["--year", "2026", "--out", os.devnull,
+                              "--season-type", "both", "--snapshot",
+                              "after-championships"])

@@ -14,12 +14,31 @@ The ranking says **who had the best season**, judged on the whole body of
 results.  It is not a prediction of any game, and not a claim about who is
 best at a given moment.
 
-It is produced twice a season:
+It is produced at three points in a season:
 
-1. **End of regular season** (after Army–Navy), from `games_YYYY.csv`, to
-   inform what postseason matchups would be appropriate.
-2. **Final**, after every postseason game, from `games_YYYY_both.csv`.  Bowls
-   and the playoff are part of the season and count like any other game.
+1. **Before the conference championships**: every regular-season game except
+   the title games.  This is the snapshot that carries over to seasons with
+   no conference championship games.
+2. **After the conference championships**, since those results bear on
+   postseason matchups.
+3. **Final**, after every postseason game.  Bowls and the playoff are part of
+   the season and count like any other game.
+
+Games played after the conference championships but before the postseason,
+such as Army–Navy, belong to neither snapshot: the postseason matchups are
+already set.  They count in the final ranking, and a snapshot that includes
+them is run only on request.
+
+```bash
+python fetch_games.py --year 2026 --snapshot before-championships --out games_2026_before_championships.csv
+python fetch_games.py --year 2026 --snapshot after-championships  --out games_2026_after_championships.csv
+python fetch_games.py --year 2026 --season-type both              --out games_2026_both.csv
+```
+
+`--snapshot` finds the FBS conference championship games in the data (CFBD
+files them as regular-season games and names them in its notes), so the same
+command works in any year.  In a season with none, both snapshots are the whole
+regular season.
 
 Measures are judged against that purpose.  How often the ranking contradicts
 results on the field is a measure of it.  How often it picks bowl winners is
@@ -445,8 +464,10 @@ them, so `regular` already runs through Army-Navy; `both` adds the bowls and
 the playoff.  This repository carries each season in both forms —
 `games_2024.csv` and `games_2024_both.csv` — because the choice is a question
 about what the ranking is *for*, not one the data settles.  The answer is
-both: the regular-season file gives the end-of-regular-season ranking, and the
-`_both` file the final one (see [Purpose](#purpose)).
+both, at different points: the regular season gives the snapshots that inform
+postseason matchups, and the `_both` file the final ranking (see
+[Purpose](#purpose)).  Note that `games_2022.csv` to `games_2025.csv` are whole
+regular seasons, so they include Army–Navy.
 
 The postseason is about 45 games against 900, but its effect is larger than
 that suggests, because bowls are cross-conference edges and the graph is short
