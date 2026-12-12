@@ -14,8 +14,10 @@ jobs:
       # Report every failing version, not just the first one.
       fail-fast: false
       matrix:
-        # README advertises Python 3.9+; the matrix is what verifies that.
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        # README advertises Python 3.10+; the matrix is what verifies that.
+        # 3.9 was dropped: it reached end of life in October 2025, and the
+        # ubuntu-latest runner (Ubuntu 26.04) no longer provides it.
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
 
     steps:
       - name: Check out the code

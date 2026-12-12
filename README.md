@@ -1454,7 +1454,7 @@ stronger verdicts already imply the opposite.  Final order: **A, B, C.**
 pip install -r requirements.txt
 ```
 
-Python 3.9+ required.
+Python 3.10+ required.
 
 ---
 
@@ -1596,7 +1596,7 @@ with no extra packages installed:
 python -m unittest discover -s tests
 ```
 
-Every push and pull request runs the suite automatically on Python 3.9 through
+Every push and pull request runs the suite automatically on Python 3.10 through
 3.13 via GitHub Actions (`.github/workflows/tests.yml`); the badge at the top
 of this file shows the latest result.
 
