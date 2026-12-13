@@ -8,6 +8,45 @@ evidence for every head-to-head judgement.  Two teams are compared inside the
 largest group they share; when those judgements conflict with each other, the
 one made inside the larger group wins.
 
+## Purpose
+
+The ranking says **who had the best season**, judged on the whole body of
+results.  It is not a prediction of any game, and not a claim about who is
+best at a given moment.
+
+It is produced at three points in a season:
+
+1. **Before the conference championships**: every regular-season game except
+   the title games.  This is the snapshot that carries over to seasons with
+   no conference championship games.
+2. **After the conference championships**, since those results bear on
+   postseason matchups.
+3. **Final**, after every postseason game.  Bowls and the playoff are part of
+   the season and count like any other game.
+
+Games played after the conference championships but before the postseason,
+such as Army–Navy, belong to neither snapshot: the postseason matchups are
+already set.  They count in the final ranking, and a snapshot that includes
+them is run only on request.
+
+```bash
+python fetch_games.py --year 2026 --snapshot before-championships --out games_2026_before_championships.csv
+python fetch_games.py --year 2026 --snapshot after-championships  --out games_2026_after_championships.csv
+python fetch_games.py --year 2026 --season-type both              --out games_2026_both.csv
+```
+
+`--snapshot` finds the FBS conference championship games in the data (CFBD
+files them as regular-season games and names them in its notes), so the same
+command works in any year.  In a season with none, both snapshots are the whole
+regular season.
+
+Measures are judged against that purpose.  How often the ranking contradicts
+results on the field is a measure of it.  How often it picks bowl winners is
+not: it is kept only as a sanity check, and a coin-flip score there is no
+mark against a season ranking.  Earlier, in-season snapshots are not a goal
+yet; making them steadier and closer to the end-of-season ranking is possible
+future work.
+
 ---
 
 ## Algorithm
@@ -131,6 +170,221 @@ would make the result depend on something that has nothing to do with football.
 
 ---
 
+## Weighting groups instead of letting the largest decide (experimental)
+
+By default (`GROUP_WEIGHTING = "largest"`, the method used for the 2025
+rankings), larger groups win outright in two places:
+
+1. **Inside a pair.**  The largest group two teams share settles them.  A
+   4-team group overrides any number of 3-team groups pointing the other way.
+2. **In ranked pairs.**  Every verdict from a 4-team group locks in before
+   any verdict from a 3-team group, however many groups stand behind the
+   3-team one.
+
+`GROUP_WEIGHTING = "weighted"` replaces both with a vote.  Every group a pair
+shares votes for the team it ranks higher, with weight
+`(size − 1) ** GROUP_WEIGHT_POWER`; `size − 1` is the number of games each
+member played inside the group.
+
+- **Inside a pair**, the heavier side wins.  At power 1, two 3-team groups
+  (2 + 2) outvote one 4-team group (3); at power 3 they do not (16 against
+  27).  Votes that balance exactly are silent, and the pair falls to common
+  opponents.
+- **In ranked pairs**, a verdict's net weight — the winning side's weight
+  minus the losing side's — decides when it locks in.  A verdict backed by
+  two agreeing 3-team groups (net 4) locks in before one backed by a single
+  4-team group (net 3).
+
+The weight comes from group sizes alone.  **Game scores play no part in it.**
+Scores keep only the roles they already had: breaking a tie on in-group record
+(which decides which way a group votes), and breaking ties between verdicts
+of equal weight.  Group verdicts of any weight still lock in before common
+opponents and the blend.
+
+`GROUP_WEIGHTING = "weighted_pair"` applies the vote inside a pair only, and
+leaves ranked pairs ordering verdicts by group size, as `largest` does.
+
+### What it changes on real data
+
+Measured on the regular-season files for 2022–2025.  The bowl column ranks on
+the regular season and scores the postseason.
+
+| setting | record contradictions | bowls called |
+|---|---|---|
+| `largest` (default) | 409 / 2968 (13.8%) | 91 / 176 (51.7%) |
+| `weighted_pair`, power 1 | 409 / 2968 (13.8%) | 92 / 176 (52.3%) |
+| `weighted`, power 0 (every group equal) | 386 / 2968 (13.0%) | 95 / 176 (54.0%) |
+| `weighted`, power 0.5 | 393 / 2968 (13.2%) | 95 / 176 (54.0%) |
+| `weighted`, power 1 | 396 / 2968 (13.3%) | 93 / 176 (52.8%) |
+| `weighted`, power 2 | 409 / 2968 (13.8%) | 91 / 176 (51.7%) |
+| `weighted`, power 3 | 412 / 2968 (13.9%) | 91 / 176 (51.7%) |
+
+The lower powers contradict 13–23 fewer results across four seasons and call
+2–4 more bowls.  The direction is consistent, but the bowl difference is well
+inside the ±7.4-point interval, and the contradiction difference is a few
+games a season.  It is a lean, not proof.
+
+**Weighting inside a pair alone changes little.**  A pair whose larger group
+is outvoted by smaller ones occurs 0–3 times a season at power 1.  Most of
+what `weighted_pair` changes comes from two side effects of voting:
+
+1. **Majorities among equal-sized groups.**  Under `largest`, two 4-team
+   groups against one is a disagreement, so that size is skipped.  A vote lets
+   the two win.  This flips 6–10 pairs a season, at any power.
+2. **Stronger verdicts.**  When a pair's largest groups split and a smaller
+   group decided, `largest` reports the smaller size as the strength.  The
+   vote reports the largest group on the winning side.  This affects 8–25
+   pairs a season.
+
+**Weighting in ranked pairs is where the change is.**  At power 1, `weighted`
+moves 105–114 teams a season and replaces 3–7 of the top 25.  The top 10 is
+unchanged in 2023 and 2024 and reshuffled in 2022 and 2025.
+
+### Overlapping groups, and why they are still counted separately
+
+Groups overlap, and `weighted` counts each one in full.  In 2026, Oklahoma
+State and Colorado share six 4-team groups; all six contain the same game
+between them and mostly the same third teams, yet together they give that
+pair a net weight of 18 where the median pair has 6.  The densely overlapping
+4-team groups of a 16-team conference pile up weight this way, which is how
+Oklahoma State (8–4) rises from #58 under `largest` to #11.
+
+Two ways of damping that were tried on 2026 and rejected:
+
+| variant | Oklahoma State | .500-or-worse teams in the top 25 |
+|---|---|---|
+| `largest` (default) | #58 | Rutgers 3–9 (#16), Michigan 6–6 (#21) |
+| `weighted`, power 1 | #11 | South Carolina 6–6 (#21), Michigan 6–6 (#22) |
+| `weighted`, power 2 | #15 | TCU 5–7 (#12), Baylor 6–6 (#13), Iowa State 6–6 (#14), South Carolina 6–6 (#25) |
+| `weighted`, power 3 | #12 | Iowa State 6–6 (#11), South Carolina 6–6 (#22), Michigan 6–6 (#23) |
+| each team counted once per side, power 1 | #15 | TCU 5–7 (#12), Baylor 6–6 (#13), Iowa State 6–6 (#14), South Carolina 6–6 (#25) |
+
+The last row weighs each side of a pair by 1 plus the number of *distinct*
+other teams across its groups, so a shared team or game counts once.  It is
+the principled fix for double counting, and across 2022–2025 it measures
+about the same as power 1 (392 contradictions, 93 bowls).  But neither it nor
+a higher power lowers Oklahoma State on its own merits: Oklahoma State drops
+only because weaker teams from the same conference are lifted past it.
+
+The cause sits outside the weighting.  Oklahoma State went 3–0 in several
+4-team groups, while its losses came where evidence is thinnest: Tulsa in a
+2-team group (weight 1), Iowa State by two points in 3-team groups (net 2),
+and Houston, which it finished ahead of in three of their four shared groups
+despite losing the meeting.  Weighting can only rescale that evidence, not
+change what it says.
+
+### A vote for the game itself
+
+`HEAD_TO_HEAD_WEIGHT` (H, default 0) gives the weighted modes one more vote:
+the game itself votes for whoever won the season series, worth H, alongside
+the shared groups.  It uses only who won, never the score, and a split series
+casts no vote.  It is on the same scale as a group's weight (a 4-team group
+weighs 3 at power 1).
+
+| `weighted`, power 1 | 2022–2025 contradictions | bowls | 2026: Oklahoma State | Houston |
+|---|---|---|---|---|
+| H = 0 | 396 (13.3%) | 93 / 176 | #11 | #37 |
+| H = 1 | 373 (12.6%) | 92 / 176 | #11 | #43 |
+| H = 3 | 353 (11.9%) | 92 / 176 | #11 | #12 |
+| H = 6 | 341 (11.5%) | 93 / 176 | #12 | #10 |
+| H = 10 | 329 (11.1%) | 96 / 176 | #13 | #10 |
+
+Contradictions fall steadily, but that is partly by construction: the vote
+pushes the ranking toward the very results that measure counts.  The bowls,
+which it cannot see, do not move outside the noise.
+
+**It settles one kind of case, not the other.**  Where a team lost a meeting
+that its shared groups favour it in, the vote can cancel or overturn the
+groups: at H = 6, Houston, which beat Oklahoma State, moves above it.  But a
+loss in thin evidence still counts for little, because every winner gets the
+vote, including the winners of the strong results that outrank it.  At H = 6
+Oklahoma State's loss to Tulsa weighs 7, and its own wins weigh 13–24, so
+the loss still locks in last.
+
+A *floor* — raising every result that agrees with the series winner to at
+least F, without adding to stronger ones — does make the Tulsa loss lock in
+first.  Prototyped on 2026, it moves Oklahoma State to just below Tulsa
+(about #48–58, close to where `largest` puts it), and also lifts other thin
+results: Rutgers (3–9), Michigan State (4–8) or Purdue (3–9) reach the top
+25 at several settings.  It is not in the code.
+
+### Every game as a group, weighted by team count
+
+Two more settings for the weighted modes:
+
+- `HEAD_TO_HEAD_AS_GROUP = True` counts every game as a 2-team group of its
+  own, weighted like any other group, alongside the larger groups it belongs
+  to.  A game between teams with no common opponent already is its own 2-team
+  group, so it is not counted twice.
+- `GROUP_WEIGHT_BASE = "teams"` weighs a group of n teams n (to the power)
+  instead of n − 1, so 2-, 3- and 4-team groups weigh 2, 3 and 4 at power 1.
+
+| `weighted` | 2022–2025 contradictions | bowls | 2026: Oklahoma State | its loss to Tulsa | its win over Colorado |
+|---|---|---|---|---|---|
+| `games`, power 1 | 396 (13.3%) | 93 / 176 | #11 | 1 | 18 |
+| `games` + game as group, power 1 | 375 (12.6%) | 94 / 176 | #11 | 1 | 19 |
+| `teams`, power 1 | 395 (13.3%) | 93 / 176 | #11 | 2 | 24 |
+| `teams` + game as group, power 1 | 364 (12.3%) | 93 / 176 | #11 | 2 | 26 |
+| `teams` + game as group, power 0.5 | 357 (12.0%) | 92 / 176 | #11 | 1.4 | 13.4 |
+| `teams` + game as group, power 2 | 384 (12.9%) | 92 / 176 | #15 | 4 | 100 |
+
+Counting every game as a group is consistent with how the larger groups are
+already counted, and it lowers contradictions (partly by construction, as
+with `HEAD_TO_HEAD_WEIGHT`).  It does not change Oklahoma State, for the same
+reason the vote did not: every game's winner gains the same weight, including
+Oklahoma State in the wins that outrank its loss to Tulsa.  At power 2 it
+reaches #15 only because TCU (5–7), Baylor (6–6) and Iowa State (6–6) rise to
+#12–14, as in the overlap tests above.
+
+### Shadow ranking
+
+The official ranking stays on the defaults (`largest`).  A **shadow ranking**
+is published alongside it, to see over a season how a weighted ranking
+would have done, never instead of it.  It is `SHADOW_SETTINGS` in
+`fbs_ranker.py`:
+
+| setting | value |
+|---|---|
+| `GROUP_WEIGHTING` | `"weighted"` |
+| `GROUP_WEIGHT_BASE` | `"teams"` |
+| `HEAD_TO_HEAD_AS_GROUP` | `True` |
+| `GROUP_WEIGHT_POWER` | `1.0` |
+| `HEAD_TO_HEAD_WEIGHT` | `0.0` |
+
+Every round robin a pair shares votes, every game counts as a 2-team group
+of its own, and a group of n teams weighs n.  Several smaller groups can
+therefore outvote one larger one, both within a pair and in ranked pairs.
+Of the clean options measured above it contradicts the fewest results
+(364 of 2,968 across 2022–2025, against 409 for the official ranking).  Its
+bowl record is no different (93 of 176, against 91).
+
+Run it with `--shadow`, or `--compare` to see both side by side.  From
+Python, `FBSRoundRobinRanker.shadow()` returns a shadow ranker, and
+`ranker.as_shadow()` copies a loaded ranker into one.
+
+**Known weak spots, 2026 through December 6:**
+
+- **Oklahoma State (8–4) is #11**, against #58 officially.  Its loss to Tulsa
+  counts for less than its wins in a dense web of overlapping 4-team groups;
+  see the tests above.
+- **Houston (9–3) is #43**, against #9 officially, and below two teams it beat:
+  Oklahoma State, whose shared groups outvote that game, and Baylor (#42).
+- **Penn State (7–5) is #75**, against #17, because it lost to Rutgers, which
+  falls from #16 to #74.
+
+### Fractional powers and exact ties
+
+At fractional powers the weights are irrational, so the same net weight could
+differ in its last bit depending on the order the groups were summed in, which
+follows the clique search and is not fixed.  Verdicts of equal weight were then
+locked in an arbitrary order: 2024 at power 0.5 gave 99 or 100 contradictions
+from run to run.  Net weights are now rounded to nine decimal places, and
+`TestWeightedIsOrderIndependent` checks it.
+
+---
+
+---
+
 ## Getting real game data
 
 `fetch_games.py` pulls a season from [CollegeFootballData.com]
@@ -209,7 +463,11 @@ Conference championship games are part of the regular season as CFBD files
 them, so `regular` already runs through Army-Navy; `both` adds the bowls and
 the playoff.  This repository carries each season in both forms —
 `games_2024.csv` and `games_2024_both.csv` — because the choice is a question
-about what the ranking is *for*, not one the data settles.
+about what the ranking is *for*, not one the data settles.  The answer is
+both, at different points: the regular season gives the snapshots that inform
+postseason matchups, and the `_both` file the final ranking (see
+[Purpose](#purpose)).  Note that `games_2022.csv` to `games_2025.csv` are whole
+regular seasons, so they include Army–Navy.
 
 The postseason is about 45 games against 900, but its effect is larger than
 that suggests, because bowls are cross-conference edges and the graph is short
@@ -687,6 +945,9 @@ differential decide", not "declare more ties".
 
 ### Does any of this predict anything?
 
+*This ranking is not meant to predict (see [Purpose](#purpose)); the bowl
+test below is a sanity check, not a criterion for choosing between settings.*
+
 Every tuning decision above is judged on *record inversions*, which measures
 whether a finished ranking looks defensible.  It says nothing about whether the
 ranking knows anything.  The postseason gives a held-out test: rank on the
@@ -742,6 +1003,10 @@ verdicts first, so a blend verdict is discarded whenever it contradicts one.
 ---
 
 ## When a ranking is worth generating
+
+*The ranking is published at the end of the regular season and after the
+postseason (see [Purpose](#purpose)).  The measurements below are kept for
+possible future work on earlier snapshots.*
 
 A ranking is defensible at every point in a season in the sense that it is
 built only from results already played.  That is not the same as the ranking
@@ -1189,7 +1454,7 @@ stronger verdicts already imply the opposite.  Final order: **A, B, C.**
 pip install -r requirements.txt
 ```
 
-Python 3.9+ required.
+Python 3.10+ required.
 
 ---
 
@@ -1209,6 +1474,12 @@ python fbs_ranker.py --demo
 
 # Demo and save output
 python fbs_ranker.py --demo --output demo_rankings.csv
+
+# Rank with the shadow configuration instead (see "Shadow ranking")
+python fbs_ranker.py games.csv --shadow
+
+# Official and shadow side by side; saves rankings.csv and rankings_shadow.csv
+python fbs_ranker.py games.csv --compare --output rankings.csv
 ```
 
 ### Input CSV format
@@ -1325,7 +1596,7 @@ with no extra packages installed:
 python -m unittest discover -s tests
 ```
 
-Every push and pull request runs the suite automatically on Python 3.9 through
+Every push and pull request runs the suite automatically on Python 3.10 through
 3.13 via GitHub Actions (`.github/workflows/tests.yml`); the badge at the top
 of this file shows the latest result.
 

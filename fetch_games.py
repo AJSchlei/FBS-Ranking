@@ -162,6 +162,54 @@ def extract_fbs_games(raw_games):
     return rows, skipped
 
 
+SNAPSHOTS = ("before-championships", "after-championships")
+
+
+def is_conference_championship(game):
+    """Is *game* an FBS conference championship game?
+
+    CFBD files these as regular-season games and names them in the notes
+    ("SEC Championship", "Edward Jones Big 12 Championship").  Both sides must
+    be FBS and, where the API says, in the same conference: that excludes the
+    FCS and lower-division playoffs, whose notes also say "Championship".
+    """
+    notes = str(_first(game, "notes") or "").lower()
+    if "championship" not in notes:
+        return False
+    if str(_first(game, "seasonType", "season_type") or "regular").lower() != "regular":
+        return False
+    divisions = (_first(game, "homeClassification", "home_classification"),
+                 _first(game, "awayClassification", "away_classification"))
+    if any(str(d or "").strip().lower() != "fbs" for d in divisions):
+        return False
+    home_conf = _first(game, "homeConference", "home_conference")
+    away_conf = _first(game, "awayConference", "away_conference")
+    return not (home_conf and away_conf and home_conf != away_conf)
+
+
+def apply_snapshot(raw_games, snapshot):
+    """Cut a regular season at the conference championships.
+
+    "after-championships" keeps every game through the last championship
+    game's date and drops anything later -- Army-Navy, and any other game
+    played after the postseason matchups were set.  "before-championships"
+    does the same and also drops the championship games themselves.
+
+    Returns (games, championships) where championships lists the title games
+    found.  A season with none is returned unchanged.
+    """
+    championships = [g for g in raw_games if is_conference_championship(g)]
+    if not championships:
+        return list(raw_games), championships
+    last = max(str(_first(g, "startDate", "start_date") or "")[:10]
+               for g in championships)
+    kept = [g for g in raw_games
+            if str(_first(g, "startDate", "start_date") or "")[:10] <= last]
+    if snapshot == "before-championships":
+        kept = [g for g in kept if not is_conference_championship(g)]
+    return kept, championships
+
+
 def find_duplicate_pairs(rows):
     """Return {(team_a, team_b): [row, ...]} for pairs appearing more than once."""
     seen = {}
@@ -239,7 +287,15 @@ def main(argv=None):
                              "combine keeps both meetings (default, matching "
                              "the ranker), error refuses the season, "
                              "keep_first / keep_last drop one")
+    parser.add_argument("--snapshot", choices=SNAPSHOTS,
+                        help="Cut the regular season at the conference "
+                             "championships: before-championships leaves them "
+                             "out, after-championships includes them; either "
+                             "drops games played after them, such as Army-Navy")
     args = parser.parse_args(argv)
+
+    if args.snapshot and args.season_type != "regular":
+        parser.error("--snapshot applies to --season-type regular only")
 
     api_key = args.api_key or os.environ.get("CFBD_API_KEY")
     if not api_key:
@@ -258,6 +314,21 @@ def main(argv=None):
     for season_type in season_types:
         print(f"Fetching {args.year} {season_type} games …")
         raw.extend(fetch_games(args.year, season_type, api_key))
+
+    if args.snapshot:
+        before = len(raw)
+        raw, championships = apply_snapshot(raw, args.snapshot)
+        if not championships:
+            print("  No conference championship games found: the snapshot is "
+                  "the whole regular season.", file=sys.stderr)
+        else:
+            print(f"  Snapshot {args.snapshot}: {len(championships)} conference "
+                  f"championship game(s) found; dropped {before - len(raw)} "
+                  f"record(s)")
+            for game in sorted(championships,
+                               key=lambda g: str(_first(g, "startDate", "start_date"))):
+                print(f"    {str(_first(game, 'startDate', 'start_date'))[:10]}  "
+                      f"{_first(game, 'notes')}")
 
     rows, skipped = extract_fbs_games(raw)
     unranked = sum(1 for r in rows

@@ -1996,3 +1996,319 @@ class TestTierHierarchyHolds(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestGroupWeighting(unittest.TestCase):
+    """GROUP_WEIGHTING="weighted" lets every shared group vote, by size."""
+
+    @staticmethod
+    def build(mode="largest", power=1.0):
+        # A and B share one 4-team group, where B finishes ahead (2-1 vs 1-2),
+        # and two 3-team groups, where A finishes ahead (2-0 vs 1-1).  E and F
+        # play no one else in the 4-team group, so all three are maximal.
+        r = make_ranker(
+            ("A", "B", 21, 14),
+            ("B", "C", 21, 14), ("B", "D", 21, 14),
+            ("C", "A", 21, 14), ("D", "A", 21, 14), ("C", "D", 21, 14),
+            ("A", "E", 21, 14), ("B", "E", 21, 14),
+            ("A", "F", 21, 14), ("B", "F", 21, 14),
+        )
+        r.GROUP_WEIGHTING = mode
+        r.GROUP_WEIGHT_POWER = power
+        return r
+
+    def compare(self, r):
+        return r._pairwise_compare("A", "B", self.cliques(r))
+
+    @staticmethod
+    def cliques(r):
+        import networkx as nx
+        g = nx.Graph()
+        g.add_edges_from(r._game_map)
+        return list(nx.find_cliques(g))
+
+    def test_default_is_largest(self):
+        self.assertEqual(FBSRoundRobinRanker.GROUP_WEIGHTING, "largest")
+
+    def test_largest_group_decides_by_default(self):
+        cmp, strength = self.compare(self.build())
+        self.assertEqual((cmp, strength[0]), (1, 4))      # B over A
+
+    def test_two_smaller_groups_outvote_one_larger(self):
+        # (3-1) = 2 per 3-team group, 4 in total, beats (4-1) = 3.
+        for mode in ("weighted", "weighted_pair"):
+            cmp, strength = self.compare(self.build(mode, 1.0))
+            self.assertEqual((cmp, strength[0]), (-1, 3))  # A over B, size 3
+            self.assertAlmostEqual(strength[3], 1.0)        # net: 4 - 3
+
+    def test_high_power_restores_largest(self):
+        # 3**3 = 27 outweighs 2 * 2**3 = 16.
+        cmp, strength = self.compare(self.build("weighted", 3.0))
+        self.assertEqual((cmp, strength[0]), (1, 4))
+
+    def test_balanced_votes_are_silent(self):
+        # Two equal-sized groups pointing opposite ways carry equal weight,
+        # so the groups say nothing and the pair falls to the next tier.
+        r = make_ranker(
+            ("A", "B", 21, 14), ("B", "C", 21, 14), ("C", "A", 28, 14),
+            ("B", "D", 21, 14), ("A", "D", 21, 14),
+        )
+        # {A,B,C}: 1-1 vs 1-1, C's margin leaves A -7 and B 0 -> B over A.
+        # {A,B,D}: A 2-0 vs B 1-1 -> A over B.  Equal weight: silent.
+        r.GROUP_WEIGHTING = "weighted"
+        r.GROUP_TIEBREAK = "point_diff"
+        verdict = r._weighted_group_verdict(
+            "A", "B", [c for c in self.cliques(r) if "A" in c and "B" in c])
+        self.assertIsNone(verdict)
+
+    def test_unknown_mode_is_rejected(self):
+        r = self.build("weigthed")
+        with self.assertRaises(ValueError):
+            self.compare(r)
+
+    def test_rank_runs_in_weighted_mode(self):
+        r = self.build("weighted", 1.0)
+        ranks = {row["team"]: row["rank"] for row in r.rank()}
+        self.assertLess(ranks["A"], ranks["B"])
+
+
+class TestWeightedCombining(unittest.TestCase):
+    """Under "weighted", ranked pairs orders group verdicts by net weight."""
+
+    # Two 3-team groups agree (net 2 + 2 = 4 at power 1) ...
+    TWO_SMALL = (3, 0.5, 5, 4.0)
+    # ... against one 4-team group alone (net 3), decided by a wider margin.
+    ONE_LARGE = (4, 0.67, 30, 3.0)
+    COMMON = (1, 0.9, 40)
+    BLEND = (0, 0.4, 50)
+
+    def order(self, mode, *strengths):
+        r = FBSRoundRobinRanker()
+        r.GROUP_WEIGHTING = mode
+        return sorted(strengths, key=r._strength_order, reverse=True)
+
+    def test_largest_locks_the_larger_group_first(self):
+        self.assertEqual(self.order("largest", self.TWO_SMALL, self.ONE_LARGE)[0],
+                         self.ONE_LARGE)
+
+    def test_weighted_pair_still_locks_the_larger_group_first(self):
+        self.assertEqual(
+            self.order("weighted_pair", self.TWO_SMALL, self.ONE_LARGE)[0],
+            self.ONE_LARGE)
+
+    def test_weighted_locks_the_heavier_verdict_first(self):
+        self.assertEqual(self.order("weighted", self.TWO_SMALL, self.ONE_LARGE)[0],
+                         self.TWO_SMALL)
+
+    def test_scores_do_not_outweigh_group_weight(self):
+        # A huge point-differential gap cannot lift a lighter verdict.
+        light = (4, 1.0, 999, 1.0)
+        heavy = (3, 0.0, 0, 2.0)
+        self.assertEqual(self.order("weighted", light, heavy)[0], heavy)
+
+    def test_group_verdicts_stay_above_lower_tiers(self):
+        thinnest = (3, 0.0, 0, 0.01)
+        ordered = self.order("weighted", self.BLEND, self.COMMON, thinnest)
+        self.assertEqual(ordered, [thinnest, self.COMMON, self.BLEND])
+
+    def test_full_ranking_runs(self):
+        for mode in FBSRoundRobinRanker.GROUP_WEIGHTING_MODES:
+            r = TestGroupWeighting.build(mode)
+            self.assertEqual(len(r.rank()), 6)
+
+
+class TestWeightedIsOrderIndependent(unittest.TestCase):
+    """The order cliques are found in must not change a weighted verdict.
+
+    At fractional powers the weights are irrational, and summing them in a
+    different order used to change the last bit of the net weight -- enough
+    to reorder verdicts of equal weight in ranked pairs.
+    """
+
+    def test_reversed_clique_order_gives_identical_verdicts(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "games_2024.csv")
+        if not os.path.exists(path):
+            self.skipTest("games_2024.csv not present")
+        import networkx as nx
+        from collections import defaultdict
+        r = FBSRoundRobinRanker()
+        r.load_csv(path)
+        r.GROUP_WEIGHTING = "weighted"
+        r.GROUP_WEIGHT_POWER = 0.5
+        g = nx.Graph()
+        g.add_edges_from(r._game_map)
+        shared = defaultdict(list)
+        for clique in nx.find_cliques(g):
+            for a in clique:
+                for b in clique:
+                    if a < b:
+                        shared[(a, b)].append(clique)
+        for (a, b), groups in shared.items():
+            if len(groups) < 3:
+                continue
+            self.assertEqual(r._weighted_group_verdict(a, b, groups),
+                             r._weighted_group_verdict(a, b, groups[::-1]),
+                             (a, b))
+
+
+class TestHeadToHeadVote(unittest.TestCase):
+    """HEAD_TO_HEAD_WEIGHT adds a vote for the series winner."""
+
+    @staticmethod
+    def cliques(r):
+        import networkx as nx
+        g = nx.Graph()
+        g.add_edges_from(r._game_map)
+        return list(nx.find_cliques(g))
+
+    def build(self, h2h, *games):
+        r = make_ranker(*games)
+        r.GROUP_WEIGHTING = "weighted"
+        r.HEAD_TO_HEAD_WEIGHT = h2h
+        return r
+
+    # B beat A, but A finished ahead in both shared 3-team groups (2 + 2 = 4):
+    # A 1-1 with a +20 margin against B's 1-1 at -1 in {A,B,C}, and likewise
+    # in {A,B,D}.
+    UPSET = (("B", "A", 21, 20), ("A", "C", 41, 20), ("C", "B", 21, 20),
+             ("A", "D", 41, 20), ("D", "B", 21, 20))
+
+    def test_default_is_off(self):
+        self.assertEqual(FBSRoundRobinRanker.HEAD_TO_HEAD_WEIGHT, 0.0)
+
+    def test_off_leaves_group_verdict(self):
+        r = self.build(0.0, *self.UPSET)
+        r.GROUP_TIEBREAK = "point_diff"
+        cmp, strength = r._pairwise_compare("A", "B", self.cliques(r))
+        self.assertEqual((cmp, strength[3]), (-1, 4.0))
+
+    def test_reduces_margin_against_the_winner(self):
+        r = self.build(3.0, *self.UPSET)
+        r.GROUP_TIEBREAK = "point_diff"
+        cmp, strength = r._pairwise_compare("A", "B", self.cliques(r))
+        self.assertEqual((cmp, strength[3]), (-1, 1.0))
+
+    def test_large_enough_weight_overturns_groups(self):
+        r = self.build(5.0, *self.UPSET)
+        r.GROUP_TIEBREAK = "point_diff"
+        cmp, strength = r._pairwise_compare("A", "B", self.cliques(r))
+        self.assertEqual((cmp, strength[0], strength[3]), (1, 2, 1.0))
+
+    def test_exact_balance_falls_through(self):
+        r = self.build(4.0, *self.UPSET)
+        r.GROUP_TIEBREAK = "point_diff"
+        shared = [c for c in self.cliques(r) if "A" in c and "B" in c]
+        self.assertIsNone(r._weighted_group_verdict("A", "B", shared))
+
+    def test_strengthens_a_lone_game(self):
+        r = self.build(2.0, ("A", "B", 21, 14))
+        cmp, strength = r._pairwise_compare("A", "B", self.cliques(r))
+        self.assertEqual((cmp, strength[3]), (-1, 3.0))
+
+    def test_split_series_casts_no_vote(self):
+        r = self.build(2.0, ("A", "B", 21, 14), ("B", "A", 21, 14))
+        r.on_duplicate = "combine"
+        shared = [c for c in self.cliques(r) if "A" in c and "B" in c]
+        self.assertIsNone(r._weighted_group_verdict("A", "B", shared))
+
+    def test_score_never_sets_its_weight(self):
+        close = self.build(2.0, ("A", "B", 21, 20))
+        rout = self.build(2.0, ("A", "B", 70, 0))
+        a = close._pairwise_compare("A", "B", self.cliques(close))[1][3]
+        b = rout._pairwise_compare("A", "B", self.cliques(rout))[1][3]
+        self.assertEqual(a, b)
+
+
+class TestHeadToHeadAsGroup(unittest.TestCase):
+    """GROUP_WEIGHT_BASE and HEAD_TO_HEAD_AS_GROUP."""
+
+    cliques = staticmethod(TestHeadToHeadVote.cliques)
+    UPSET = TestHeadToHeadVote.UPSET     # B beat A; both 3-team groups favour A
+
+    def verdict(self, games, base="games", as_group=False):
+        r = make_ranker(*games)
+        r.GROUP_WEIGHTING = "weighted"
+        r.GROUP_TIEBREAK = "point_diff"
+        r.GROUP_WEIGHT_BASE = base
+        r.HEAD_TO_HEAD_AS_GROUP = as_group
+        return r._pairwise_compare("A", "B", self.cliques(r))
+
+    def test_defaults(self):
+        self.assertEqual(FBSRoundRobinRanker.GROUP_WEIGHT_BASE, "games")
+        self.assertFalse(FBSRoundRobinRanker.HEAD_TO_HEAD_AS_GROUP)
+
+    def test_teams_base_weighs_groups_by_team_count(self):
+        cmp, strength = self.verdict(self.UPSET, base="teams")
+        self.assertEqual((cmp, strength[3]), (-1, 6.0))      # 3 + 3
+
+    def test_game_counts_as_a_two_team_group(self):
+        cmp, strength = self.verdict(self.UPSET, base="teams", as_group=True)
+        self.assertEqual((cmp, strength[3]), (-1, 4.0))      # 3 + 3 - 2
+        cmp, strength = self.verdict(self.UPSET, as_group=True)
+        self.assertEqual((cmp, strength[3]), (-1, 3.0))      # 2 + 2 - 1
+
+    def test_lone_game_is_not_counted_twice(self):
+        lone = (("A", "B", 21, 14),)
+        self.assertEqual(self.verdict(lone, base="teams", as_group=True)[1][3],
+                         self.verdict(lone, base="teams")[1][3])
+
+    def test_unknown_base_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.verdict(self.UPSET, base="players")
+
+
+class TestShadowConfiguration(unittest.TestCase):
+    """The shadow ranking runs alongside the official one, never instead."""
+
+    REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def test_settings(self):
+        from fbs_ranker import SHADOW_SETTINGS
+        self.assertEqual(SHADOW_SETTINGS, {
+            "GROUP_WEIGHTING": "weighted", "GROUP_WEIGHT_BASE": "teams",
+            "HEAD_TO_HEAD_AS_GROUP": True, "GROUP_WEIGHT_POWER": 1.0,
+            "HEAD_TO_HEAD_WEIGHT": 0.0})
+
+    def test_official_defaults_are_untouched(self):
+        FBSRoundRobinRanker.shadow()
+        r = FBSRoundRobinRanker()
+        self.assertEqual(r.GROUP_WEIGHTING, "largest")
+        self.assertFalse(r.HEAD_TO_HEAD_AS_GROUP)
+
+    def test_unknown_setting_is_rejected(self):
+        with self.assertRaises(AttributeError):
+            FBSRoundRobinRanker().apply_settings({"GROUP_WEIGHTNG": "x"})
+
+    def test_copy_matches_a_fresh_shadow_ranker(self):
+        path = os.path.join(self.REPO, "games_2025.csv")
+        if not os.path.exists(path):
+            self.skipTest("games_2025.csv not present")
+        official = FBSRoundRobinRanker()
+        official.load_csv(path)
+        before = official.rank()
+        fresh = FBSRoundRobinRanker.shadow()
+        fresh.load_csv(path)
+        self.assertEqual(official.as_shadow().rank(), fresh.rank())
+        self.assertNotEqual(before, fresh.rank())
+        self.assertEqual(official.rank(), before)    # the original is unchanged
+
+    def test_shadow_path(self):
+        from fbs_ranker import shadow_path
+        self.assertEqual(shadow_path("rankings.csv"), "rankings_shadow.csv")
+        self.assertEqual(shadow_path("out/r.2026.csv"), "out/r.2026_shadow.csv")
+        self.assertEqual(shadow_path("rankings"), "rankings_shadow")
+        self.assertEqual(shadow_path("my.dir/rankings"), "my.dir/rankings_shadow")
+
+    def test_compare_writes_both_files(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "r.csv")
+            done = subprocess.run(
+                [sys.executable, os.path.join(self.REPO, "fbs_ranker.py"),
+                 os.path.join(self.REPO, "games_2025.csv"),
+                 "--compare", "--output", out],
+                capture_output=True, text=True, check=True)
+            self.assertIn("OFFICIAL vs SHADOW", done.stdout)
+            self.assertTrue(os.path.exists(out))
+            self.assertTrue(os.path.exists(os.path.join(tmp, "r_shadow.csv")))

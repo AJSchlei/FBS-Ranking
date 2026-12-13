@@ -48,6 +48,7 @@ CSV format (input):
     Optional column:  date  (ignored by the ranker)
 """
 
+import copy
 import csv
 import sys
 import argparse
@@ -78,6 +79,19 @@ class DuplicateGameError(ValueError):
     Real seasons do hit this: a conference championship game is often a rematch
     of a regular-season meeting.
     """
+
+#: The shadow configuration: published alongside the official ranking to watch
+#: how it would have done, never instead of it.  Every game counts as a 2-team
+#: group, groups are weighted by team count, and ranked pairs orders verdicts
+#: by their net weight.  See "Shadow ranking" in the README for why.
+SHADOW_SETTINGS = {
+    "GROUP_WEIGHTING": "weighted",
+    "GROUP_WEIGHT_BASE": "teams",
+    "HEAD_TO_HEAD_AS_GROUP": True,
+    "GROUP_WEIGHT_POWER": 1.0,
+    "HEAD_TO_HEAD_WEIGHT": 0.0,
+}
+
 
 class FBSRoundRobinRanker:
     """
@@ -183,6 +197,62 @@ class FBSRoundRobinRanker:
     # fitting noise.
     GROUP_TIE_MIN_DIFF = 10
 
+    # How the round-robin groups two teams share are turned into one verdict.
+    #
+    # "largest" (the default, and the method used for the 2025 rankings): only
+    # the largest shared group size speaks; a smaller group is consulted only
+    # when every larger one is silent or split.  A 4-team group therefore
+    # overrides any number of 3-team groups pointing the other way.
+    #
+    # "weighted" (experimental): every shared group votes for the team it
+    # ranks higher, and each vote counts (size - 1) ** GROUP_WEIGHT_POWER.
+    # Larger groups still count for more, but can be outvoted -- two 3-team
+    # groups (2 + 2) outweigh one 4-team group (3) at power 1.  An exact tie
+    # in weight is silent, and the pair falls through to common opponents.
+    # The NET weight (for minus against) is also the verdict's strength in
+    # ranked pairs, so a verdict backed by several smaller groups can lock in
+    # ahead of one backed by a single larger group.  The weight comes from
+    # group sizes alone; game scores play no part in it.  Group verdicts
+    # still always outrank common opponents and the blend.
+    #
+    # "weighted_pair": the same vote inside each pair, but ranked pairs still
+    # orders verdicts by the largest group behind them, as "largest" does.
+    GROUP_WEIGHTING = "largest"
+    GROUP_WEIGHTING_MODES = ("largest", "weighted_pair", "weighted")
+
+    # For GROUP_WEIGHTING="weighted": how sharply weight grows with group
+    # size.  size - 1 is the number of games each member played inside the
+    # group.  0 counts every group equally; as the power grows the result
+    # approaches "largest", which it reproduces exactly once a single larger
+    # group always outweighs every smaller one combined.
+    GROUP_WEIGHT_POWER = 1.0
+
+    # For the weighted modes: an extra vote, worth this much, that the game
+    # itself casts for whoever won the season series between the two teams,
+    # alongside the votes of their shared groups.  It uses only who won,
+    # never the score, and a split series casts no vote.  0 turns it off.
+    #
+    # It is on the same scale as a group's weight: at power 1 a 4-team group
+    # weighs 3.  A 2-team group -- a game between teams with no common
+    # opponent -- weighs 1, the least there is, so without this vote a
+    # non-conference loss is the easiest verdict for ranked pairs to discard.
+    # With it, that verdict weighs 1 + H, and a team that lost a meeting its
+    # shared groups favour it in gives up H of that margin.
+    HEAD_TO_HEAD_WEIGHT = 0.0
+
+    # For the weighted modes: what a group of n teams weighs before
+    # GROUP_WEIGHT_POWER is applied.  "games" (the default) is n - 1, the
+    # games each member played inside it, so a 2-team group weighs 1, a
+    # 4-team group 3.  "teams" is n, so they weigh 2 and 4: larger groups
+    # still count for more, but by a smaller ratio.
+    GROUP_WEIGHT_BASE = "games"
+
+    # For the weighted modes: count every game as a 2-team group of its own,
+    # weighted like any other group, alongside the larger groups it belongs
+    # to.  A game between teams with no common opponent already IS its own
+    # 2-team group, so it is not counted twice.  A split series casts no vote.
+    HEAD_TO_HEAD_AS_GROUP = False
+
     #: What to do when a pair of teams meets more than once.
     #: "combine" (default) counts every meeting, so a split season series is a
     #: 1-1 record with points from both games; "error" refuses the dataset;
@@ -221,6 +291,28 @@ class FBSRoundRobinRanker:
     # ------------------------------------------------------------------
     # Data loading
     # ------------------------------------------------------------------
+
+    @classmethod
+    def shadow(cls, on_duplicate: str = "combine") -> "FBSRoundRobinRanker":
+        """A ranker set to SHADOW_SETTINGS rather than the official defaults."""
+        ranker = cls(on_duplicate=on_duplicate)
+        ranker.apply_settings(SHADOW_SETTINGS)
+        return ranker
+
+    def apply_settings(self, settings: dict) -> None:
+        """Override class-level settings on this ranker only."""
+        for name, value in settings.items():
+            if not hasattr(type(self), name):
+                raise AttributeError(f"unknown setting {name!r}")
+            setattr(self, name, value)
+        self._metrics_cache = None
+        self._acyclic_cache = {}
+
+    def as_shadow(self) -> "FBSRoundRobinRanker":
+        """A copy of this ranker, with the same games, set to SHADOW_SETTINGS."""
+        twin = copy.copy(self)
+        twin.apply_settings(SHADOW_SETTINGS)
+        return twin
 
     def load_csv(self, filepath: str) -> None:
         """Load game results from a CSV file.
@@ -716,6 +808,87 @@ class FBSRoundRobinRanker:
         m = self._metrics()
         return a * m["wp"][team] + b * m["owp"][team] + c * m["oowp"][team]
 
+    def _weighted_group_verdict(self, team_a: str, team_b: str, shared):
+        """Combine every shared group's verdict, weighted by group size.
+
+        Used when GROUP_WEIGHTING is "weighted" or "weighted_pair".  Each
+        group that can separate the two teams votes for the one it ranks
+        higher, with weight (size - 1) ** GROUP_WEIGHT_POWER, and the series
+        winner gets HEAD_TO_HEAD_WEIGHT more.  Returns ``(cmp, strength)`` as
+        _pairwise_compare does, or None if no group could separate them or
+        the votes balance exactly.
+
+        The strength is ``(size, win_pct_gap, point_diff_gap, net_weight)``:
+        the first three describe the largest group that voted for the winner,
+        and net_weight is the winning side's weight minus the losing side's.
+        See _strength_order for how ranked pairs uses them.
+        """
+        power = float(self.GROUP_WEIGHT_POWER)
+        if self.GROUP_WEIGHT_BASE not in ("games", "teams"):
+            raise ValueError(
+                f"GROUP_WEIGHT_BASE must be 'games' or 'teams', "
+                f"got {self.GROUP_WEIGHT_BASE!r}")
+        offset = 1 if self.GROUP_WEIGHT_BASE == "games" else 0
+        net = 0.0                 # positive favours team_a
+        votes = []
+        for clique in shared:
+            verdict = self._verdict_in_group(team_a, team_b, clique)
+            if verdict is None:
+                continue
+            weight = (len(clique) - offset) ** power
+            net += -verdict[0] * weight
+            votes.append((len(clique), verdict))
+
+        # The meeting itself votes for the series winner (see
+        # HEAD_TO_HEAD_WEIGHT).  It is recorded as a 2-team "group" with no
+        # margin, so it never supplies a score-based tiebreak.
+        h2h = float(self.HEAD_TO_HEAD_WEIGHT)
+        if self.HEAD_TO_HEAD_AS_GROUP and not any(len(c) == 2 for c in shared):
+            h2h += (2 - offset) ** power
+        if h2h:
+            results = self.get_results(team_a, team_b)
+            wins_a = sum(1 for sa, sb in results if sa > sb)
+            wins_b = sum(1 for sa, sb in results if sb > sa)
+            if wins_a != wins_b:
+                direction = -1 if wins_a > wins_b else 1
+                net += -direction * h2h
+                votes.append((2, (direction, 0.0, 0)))
+
+        # Fractional powers make the weights irrational, so the same total
+        # can differ in its last bit depending on the order the groups were
+        # summed in -- and that order follows the clique search, which is
+        # not fixed.  Rounding keeps verdicts of equal weight exactly equal,
+        # so ranked pairs breaks their tie by the documented keys instead.
+        net = round(net, 9)
+        if net == 0:
+            return None
+        cmp = -1 if net > 0 else 1
+        support = [(size, v) for size, v in votes if v[0] == cmp]
+        size = max(s for s, _ in support)
+        at_size = [v for s, v in support if s == size]
+        return cmp, (size,
+                     max(v[1] for v in at_size),
+                     max(v[2] for v in at_size),
+                     abs(net))
+
+    def _strength_order(self, strength) -> tuple:
+        """Sort key for ranked pairs: larger means lock in earlier.
+
+        "largest" and "weighted_pair" order by deciding group size, then
+        in-group win percentage gap, then point differential gap.
+
+        "weighted" puts every group verdict in one tier above common
+        opponents (1) and the blend (0), and orders within it by net group
+        weight first.  Group size, then the existing win percentage and point
+        differential gaps, only break ties in weight.
+        """
+        size = strength[0]
+        if self.GROUP_WEIGHTING == "weighted" and len(strength) > 3:
+            return (2, strength[3], size, strength[1], strength[2])
+        if self.GROUP_WEIGHTING == "weighted":
+            return (min(size, 2), 0.0, size, strength[1], strength[2])
+        return (size, strength[1], strength[2])
+
     def _pairwise_compare(self, team_a: str, team_b: str,
                           all_cliques: list) -> tuple:
         """Compare two teams and report how authoritative the comparison is.
@@ -752,6 +925,16 @@ class FBSRoundRobinRanker:
             [c for c in all_cliques if team_a in c and team_b in c],
             key=lambda c: -len(c),
         )
+
+        if self.GROUP_WEIGHTING not in self.GROUP_WEIGHTING_MODES:
+            raise ValueError(
+                f"GROUP_WEIGHTING must be one of {self.GROUP_WEIGHTING_MODES}, "
+                f"got {self.GROUP_WEIGHTING!r}")
+        if self.GROUP_WEIGHTING != "largest":
+            weighted = self._weighted_group_verdict(team_a, team_b, shared)
+            if weighted is not None:
+                return weighted
+            shared = []           # groups were silent or tied: fall through
 
         for size, group_of_cliques in groupby(shared, key=len):
             verdicts = [v for v in
@@ -896,7 +1079,10 @@ class FBSRoundRobinRanker:
 
         # Strongest first: biggest deciding group, then the most decisive
         # margin inside it.  Team names break remaining ties deterministically.
-        candidates.sort(key=lambda c: (-c[0][0], -c[0][1], -c[0][2], c[1], c[2]))
+        # Under GROUP_WEIGHTING="weighted" the net group weight leads instead
+        # of group size; see _strength_order.
+        candidates.sort(key=lambda c: (
+            tuple(-x for x in self._strength_order(c[0])), c[1], c[2]))
 
         # ---- Lock verdicts in strongest-first (Tideman's ranked pairs) ----
         # A verdict is discarded if the verdicts already locked in imply the
@@ -1151,6 +1337,41 @@ def print_rankings(results: list) -> None:
     print()
 
 
+def print_comparison(official: list, shadow: list) -> None:
+    """Print the official and shadow rankings side by side."""
+    shadow_rank = {row["team"]: row["rank"] for row in shadow}
+    official_rank = {row["team"]: row["rank"] for row in official}
+    print("\n" + "=" * 58)
+    print("  OFFICIAL vs SHADOW RANKING")
+    print("=" * 58)
+    print(f"{'Off':>4}  {'Team':<26}{'W-L':>7}  {'Shadow':>6}  {'Move':>5}")
+    print("-" * 58)
+    for row in official:
+        move = row["rank"] - shadow_rank[row["team"]]
+        arrow = f"+{move}" if move > 0 else (str(move) if move else "=")
+        record = f"{row['overall_wins']}-{row['overall_losses']}"
+        print(f"{row['rank']:>4}  {row['team']:<26}{record:>7}  "
+              f"{shadow_rank[row['team']]:>6}  {arrow:>5}")
+    moved = sum(1 for t in official_rank if official_rank[t] != shadow_rank[t])
+    top = {t for t, r in official_rank.items() if r <= 25}
+    shadow_top = {t for t, r in shadow_rank.items() if r <= 25}
+    print("-" * 58)
+    print(f"Teams whose rank differs: {moved} of {len(official)}")
+    if top != shadow_top:
+        print(f"Top 25, shadow only:   {', '.join(sorted(shadow_top - top))}")
+        print(f"Top 25, official only: {', '.join(sorted(top - shadow_top))}")
+    print("Move is positive where the shadow ranks the team higher.")
+
+
+def shadow_path(filepath: str) -> str:
+    """rankings.csv -> rankings_shadow.csv; a name with no extension gets
+    _shadow appended."""
+    head, sep, tail = filepath.rpartition("/")
+    stem, dot, ext = tail.rpartition(".")
+    name = f"{stem}_shadow.{ext}" if dot and stem else f"{tail}_shadow"
+    return f"{head}{sep}{name}"
+
+
 def save_csv(results: list, filepath: str) -> None:
     """Save rankings to a CSV file."""
     fieldnames = [
@@ -1180,6 +1401,8 @@ Examples:
   python fbs_ranker.py games.csv --output rankings.csv
   python fbs_ranker.py --demo
   python fbs_ranker.py --demo --output demo_rankings.csv
+  python fbs_ranker.py games.csv --shadow
+  python fbs_ranker.py games.csv --compare --output rankings.csv
 
 CSV input format:
   Required columns: home_team, home_score, away_team, away_score
@@ -1198,13 +1421,24 @@ CSV input format:
         help="Also save rankings to this CSV file"
     )
 
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--shadow", action="store_true",
+        help="Rank with the shadow configuration instead of the official one"
+    )
+    mode.add_argument(
+        "--compare", action="store_true",
+        help="Rank both ways and print them side by side; with --output, the "
+             "shadow ranking is also saved, with _shadow added to the name"
+    )
+
     args = parser.parse_args()
 
     if not args.demo and not args.input:
         parser.print_help()
         sys.exit(1)
 
-    ranker = FBSRoundRobinRanker()
+    ranker = FBSRoundRobinRanker.shadow() if args.shadow else FBSRoundRobinRanker()
 
     if args.demo:
         print("Generating demo game data …")
@@ -1250,6 +1484,17 @@ CSV input format:
               f"them as if they did.")
 
     results = ranker.rank()
+
+    if args.compare:
+        shadow_results = ranker.as_shadow().rank()
+        print_comparison(results, shadow_results)
+        if args.output:
+            save_csv(results, args.output)
+            save_csv(shadow_results, shadow_path(args.output))
+        return
+
+    if args.shadow:
+        print("\nShadow configuration -- not the official ranking.")
     print_rankings(results)
 
     if args.output:
